@@ -14,8 +14,9 @@ riferimento è in `../GTNH-Updater-main` (fuori da questo repo, sola lettura, co
 - I deliverable di M1 (`docs/FEATURE_MATRIX.md`, `fixtures/`, …) **non esistono**: il progetto è stato ricreato
   da zero. Non cercarli.
 - **M2** è implementata sul branch `m2-architecture`. Nessuna milestone parte finché la precedente non ha
-  superato il suo gate (ROADMAP §6). U9: CI tramite push del branch di milestone e PR in **bozza** verso `main`,
-  mai merge.
+  superato il suo gate (ROADMAP §6). U9 (aggiornata il 2026-12-01): ogni commit sul branch di milestone viene
+  pushato subito, e il push avvia la CI. Niente PR, mai merge verso `main`.
+- La revisione di M2 e il suo triage sono in `docs/reviews/M2/`.
 
 ## Comandi
 

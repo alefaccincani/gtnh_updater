@@ -249,6 +249,8 @@ Per ogni decisione c'è una raccomandazione. Le decisioni bloccanti per M2 sono 
   deciso.
 - **U9**: la CI si ottiene con il push del solo branch M2 e una PR in bozza verso `main`, senza merge.
   "Bloccante" significa job verde obbligatorio, applicato a mano (nessuna branch protection).
+  **Aggiornata il 2026-12-01**: niente PR. Ogni commit sul branch di milestone viene pushato subito: il push
+  avvia la CI. Il merge verso `main` resta escluso.
 
 | ID | Decisione | Raccomandazione |
 |---|---|---|
@@ -306,6 +308,11 @@ ogni merge.
   confronto tra mod (`Get-ModBaseName` → `mod_basename` con proptest); patcher di config; `fsx`
   (rename atomico, fsync, rilevamento cross-device, path Unicode/lunghi su Windows); lock fail-closed;
   logging con redazione dei PII.
+- **Dalla revisione di M2** (`docs/reviews/M2/TRIAGE.md`):
+  - normalizzazione Unicode dei percorsi (NFC/NFD) e caratteri invisibili o fullwidth (M-12, L-10);
+  - redazione dei log: ogni URL passa da `SafeUrl`, con un test che fallisce se si formatta un URL non sanificato;
+  - `PlanId::new` e `OpId::new` riservati al `Core` (L-2);
+  - quando il core porta il journal in `Abort` da `Applying`, registra l'errore.
 - **Gate**: copertura ≥ 80% su domain e servizi puri; test di parsing sulle fixture reali di M1; mock
   HTTP per ogni endpoint.
 
@@ -317,6 +324,14 @@ ogni merge.
   un no-op, (c) un "crash" simulato a ogni passo, seguito da recovery, porti a `Committed`, `RolledBack` o, solo per un crash
   prima di `Applying`, `Failed`, e mai a uno stato intermedio. Proptest su alberi di directory casuali.
 - **Regressioni**: R1, R2, R3, R4, R5, R6 hanno ciascuno un test dedicato.
+- **Dalla revisione di M2** (`docs/reviews/M2/TRIAGE.md`):
+  - il core osserva la destinazione prima dell'Intent e al recovery, e non si fida di `pre` (M-9). Un errore di
+    metadata non diventa mai `Absent`;
+  - prima di ogni operazione verifica il contenimento dopo `root.join(rel)` e risolve symlink, junction e
+    reparse point;
+  - su Windows verifica il path risolto con `GetFinalPathNameByHandle`, a complemento del rifiuto dei nomi 8.3
+    in `RelPath` (H-7);
+  - i casi H-6 (nomi di dispositivo) e H-7 vanno rieseguiti sul runner Windows.
 - **Gate**: **tutti** i test di errore parziale e di crash sono verdi su Windows, Linux e macOS. Senza questo non si
   procede (§16).
 
@@ -412,6 +427,28 @@ ogni merge.
 ---
 
 ## 10. Registro delle modifiche
+
+**2026-12-01 — revisione di M2** (`docs/reviews/M2/`). Quattro revisioni indipendenti del commit `7342913`:
+Rust, sicurezza, errori silenziati e test. Nessun finding CRITICAL. Dopo la deduplica restano 7 difetti HIGH, tutti
+corretti con test di regressione. Il triage completo è in `docs/reviews/M2/TRIAGE.md`.
+
+Decisioni dell'utente:
+
+- **F3, nomi 8.3**: `RelPath` rifiuta ora i segmenti in forma 8.3 con tilde. In M4 si aggiunge la verifica del path
+  risolto.
+- **F5, `.gtnh-updater`**: riservato solo come primo segmento (M2-A confermato). Corretta la frase in `CLAUDE.md`.
+- **F7/F8**: limiti di lunghezza subito (255 byte per segmento, 4096 per percorso). NFC e caratteri invisibili
+  vanno in M3.
+- **Proposte approvate**:
+  - #13: `retryable` separato da `recoverable`;
+  - #10: `PlanWarning::ChannelSwitch` solo per Release↔Nightly, come avviso senza conferma;
+  - #7: motivi d'errore tipizzati;
+  - #15: `#[non_exhaustive]` sugli enum pubblici di `app`.
+- **U9 aggiornata**: niente PR, solo push del branch di milestone.
+
+Rinvii a M3 e M4: vedi le voci "Dalla revisione di M2" nelle rispettive milestone. Limite noto: in lettura
+`HistoryEntry.unverified` non viene rivalidato, perché la voce non conserva gli avvisi da cui deriva. Il campo
+`warnings`, proposto da un agente, non è stato aggiunto: avrebbe cambiato il design approvato.
 
 **2026-12-01 — revisione di coerenza** (approvata nella revisione delle decisioni A–E del design M2). Nessuna
 decisione nuova: solo allineamento del testo alle decisioni già prese.
