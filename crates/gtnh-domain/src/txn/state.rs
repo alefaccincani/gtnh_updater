@@ -2,6 +2,21 @@
 
 use crate::error::DomainError;
 
+/// Posizione di ogni evento in `TXN_EVENTS`. Il match è esaustivo: una variante nuova non
+/// compila finché non ha una posizione qui e in `TXN_EVENTS`. Serve solo ai test di guardia.
+#[cfg(test)]
+const fn event_index(event: TxnEvent) -> usize {
+    match event {
+        TxnEvent::BeginPrepare => 0,
+        TxnEvent::PrepareDone => 1,
+        TxnEvent::BeginApply => 2,
+        TxnEvent::Commit => 3,
+        TxnEvent::Abort => 4,
+        TxnEvent::RollbackDone => 5,
+        TxnEvent::RollbackError => 6,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TxnState {
@@ -113,5 +128,21 @@ impl TxnState {
     /// "Riprendi rollback" o "Ispeziona".
     pub fn blocks_operations(self) -> bool {
         matches!(self, Self::Applying | Self::RollingBack)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TXN_EVENTS, event_index};
+
+    #[test]
+    fn event_index_points_each_event_to_its_own_slot() {
+        let indexes: Vec<usize> = TXN_EVENTS.iter().map(|event| event_index(*event)).collect();
+        for (event, index) in TXN_EVENTS.iter().zip(&indexes) {
+            assert_eq!(TXN_EVENTS[*index], *event);
+        }
+        let mut sorted = indexes;
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..TXN_EVENTS.len()).collect::<Vec<usize>>());
     }
 }

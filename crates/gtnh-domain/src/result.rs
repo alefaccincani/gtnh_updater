@@ -1,7 +1,7 @@
 //! Esito di un aggiornamento e voce della cronologia (nuova, JSON; D3: nessun import legacy).
 
 use crate::channel::Channel;
-use crate::error::ValidationError;
+use crate::error::{HistoryEntryReason, ValidationError};
 use crate::ids::{ProfileName, TxnId};
 use crate::plan::PlanWarning;
 use crate::time::Timestamp;
@@ -92,7 +92,7 @@ impl TryFrom<HistoryEntryRepr> for HistoryEntry {
     fn try_from(r: HistoryEntryRepr) -> Result<Self, Self::Error> {
         if r.channel != r.to.channel() {
             return Err(ValidationError::HistoryEntry {
-                reason: "canale diverso da quello della versione di arrivo",
+                reason: HistoryEntryReason::ChannelMismatch,
             });
         }
         Ok(Self {

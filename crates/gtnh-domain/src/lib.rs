@@ -17,4 +17,9 @@ pub mod time;
 pub mod txn;
 pub mod version;
 
-pub use error::{DomainError, ValidationError};
+pub use error::{
+    DomainError, ErrorRecordReason, HashReason, HistoryEntryReason, InstanceReason, JournalReason,
+    ManifestReason, ModIdReason, ModMetadataReason, NightlyTagReason, PlanReason,
+    ProfileNameReason, ProfileReason, ReleaseLabelReason, RootIdentityReason, UuidReason,
+    ValidationError, VersionReason,
+};

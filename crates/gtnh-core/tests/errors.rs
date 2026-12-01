@@ -5,7 +5,8 @@ use gtnh_core::app::error::{
     RecoveryError, SafeUrl, TxnError,
 };
 use gtnh_core::app::{
-    ConfirmationKind, DomainError, Phase, RelPath, Timestamp, TxnId, TxnState, ValidationError,
+    ConfirmationKind, DomainError, JournalReason, Phase, PlanReason, RelPath, Timestamp, TxnId,
+    TxnState, ValidationError,
 };
 use gtnh_domain::txn::TxnEvent;
 use std::collections::BTreeSet;
@@ -118,7 +119,9 @@ fn samples() -> Vec<CoreError> {
             mount: PathBuf::from("/"),
         }
         .into(),
-        CoreError::from(DomainError::InvalidPlan { reason: "x" }),
+        CoreError::from(DomainError::InvalidPlan {
+            reason: PlanReason::NoOperations,
+        }),
     ]
 }
 
@@ -273,7 +276,9 @@ fn domain_errors_have_distinct_stable_codes() {
             "domain.reserved_path",
         ),
         (
-            DomainError::InvalidPlan { reason: "x" },
+            DomainError::InvalidPlan {
+                reason: PlanReason::NoOperations,
+            },
             "domain.invalid_plan",
         ),
         (
@@ -291,7 +296,7 @@ fn domain_errors_have_distinct_stable_codes() {
         ),
         (
             DomainError::InvalidJournal {
-                reason: "x",
+                reason: JournalReason::SeqGap,
                 seq: None,
             },
             "domain.invalid_journal",

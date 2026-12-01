@@ -1,6 +1,6 @@
 //! Identificatore di una mod: chiave di `github_mods` / `external_mods` nel manifest.
 
-use crate::error::ValidationError;
+use crate::error::{ModIdReason, ValidationError};
 
 const MAX_LEN: usize = 128;
 
@@ -13,16 +13,16 @@ pub struct ModId(String);
 impl ModId {
     pub fn parse(input: &str) -> Result<Self, ValidationError> {
         let reason = if input.trim().is_empty() {
-            Some("vuoto")
+            Some(ModIdReason::Empty)
         } else if input.len() > MAX_LEN {
-            Some("più di 128 byte")
+            Some(ModIdReason::TooLong)
         } else if input == "." || input == ".." {
-            Some("segmento speciale")
+            Some(ModIdReason::SpecialSegment)
         } else if input
             .chars()
             .any(|c| c == '/' || c == '\\' || c.is_control())
         {
-            Some("separatore di percorso o carattere di controllo")
+            Some(ModIdReason::PathSeparatorOrControl)
         } else {
             None
         };

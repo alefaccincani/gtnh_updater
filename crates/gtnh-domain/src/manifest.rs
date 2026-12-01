@@ -1,7 +1,7 @@
 //! Manifest nightly DAXXL e confronto con le mod installate.
 
 use crate::channel::NightlyChannel;
-use crate::error::ValidationError;
+use crate::error::{ManifestReason, ValidationError};
 use crate::ids::{FileName, ModId};
 use crate::instance::Target;
 use crate::mod_info::ModMetadata;
@@ -38,7 +38,7 @@ impl ModManifest {
         for m in mods {
             if by_id.insert(m.id().clone(), m).is_some() {
                 return Err(ValidationError::Manifest {
-                    reason: "id di mod duplicato",
+                    reason: ManifestReason::DuplicateModId,
                 });
             }
         }

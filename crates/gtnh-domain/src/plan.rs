@@ -1,7 +1,7 @@
 //! Piano di aggiornamento e approvazione. L'apply accetta solo un [`ApprovedPlan`].
 
 use crate::channel::Channel;
-use crate::error::DomainError;
+use crate::error::{DomainError, PlanReason};
 use crate::ids::{FileName, ModId, PathCase, RelPath};
 use crate::instance::Target;
 use crate::version::InstalledVersion;
@@ -108,12 +108,12 @@ impl UpdatePlan {
     ) -> Result<Self, DomainError> {
         if ops.is_empty() {
             return Err(DomainError::InvalidPlan {
-                reason: "nessuna operazione",
+                reason: PlanReason::NoOperations,
             });
         }
         if from.as_ref() == Some(&to) && !force_clean_sync {
             return Err(DomainError::InvalidPlan {
-                reason: "versione già installata (serve il force clean sync)",
+                reason: PlanReason::AlreadyInstalled,
             });
         }
         let reserved = ops

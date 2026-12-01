@@ -1,6 +1,6 @@
 //! Descrizione di un'istanza GTNH: dove sta e com'è fatta. La scoperta su disco è nel core.
 
-use crate::error::ValidationError;
+use crate::error::{InstanceReason, ValidationError};
 use crate::ids::RelPath;
 use std::path::{Path, PathBuf};
 
@@ -68,7 +68,7 @@ impl ClientInstall {
             && (dir.segments().count() != 1 || dir.is_reserved())
         {
             return Err(ValidationError::Instance {
-                reason: "game_dir deve essere un solo segmento non riservato",
+                reason: InstanceReason::GameDirNotSingleSegment,
             });
         }
         Ok(Self {
@@ -157,7 +157,7 @@ fn require_absolute(path: &Path) -> Result<(), ValidationError> {
         Ok(())
     } else {
         Err(ValidationError::Instance {
-            reason: "la radice dell'istanza deve essere un percorso assoluto",
+            reason: InstanceReason::RootNotAbsolute,
         })
     }
 }

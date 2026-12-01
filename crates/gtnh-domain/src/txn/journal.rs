@@ -16,7 +16,7 @@ use super::{
     JournalOp, JournalOpKind, Observed, OpStatus, Phase, PreState, TxnErrorRecord, TxnEvent,
     TxnState,
 };
-use crate::error::{DomainError, ValidationError};
+use crate::error::{DomainError, JournalReason, RootIdentityReason, ValidationError};
 use crate::hash::Sha256;
 use crate::ids::{InstanceId, PathCase, RESERVED_TOOL_DIR, RelPath, TxnId};
 use crate::snapshot::{PreviousSnapshot, SnapshotStatus};
@@ -53,7 +53,7 @@ impl RootIdentity {
     pub fn new(canonical_path: PathBuf, instance_id: InstanceId) -> Result<Self, ValidationError> {
         if !canonical_path.is_absolute() {
             return Err(ValidationError::RootIdentity {
-                reason: "il path canonico deve essere assoluto",
+                reason: RootIdentityReason::CanonicalPathNotAbsolute,
             });
         }
         Ok(Self {
@@ -154,7 +154,7 @@ struct JournalRepr {
     baseline: Option<RelPath>,
 }
 
-fn invalid(reason: &'static str, seq: Option<u64>) -> DomainError {
+fn invalid(reason: JournalReason, seq: Option<u64>) -> DomainError {
     DomainError::InvalidJournal { reason, seq }
 }
 
@@ -163,10 +163,9 @@ fn check_previous_snapshot(
     previous: Option<PreviousSnapshot>,
 ) -> Result<(), DomainError> {
     match previous {
-        Some(p) if p.txn_id() == txn_id => Err(invalid(
-            "snapshot precedente della stessa transazione",
-            None,
-        )),
+        Some(p) if p.txn_id() == txn_id => {
+            Err(invalid(JournalReason::PreviousSnapshotSameTxn, None))
+        }
         _ => Ok(()),
     }
 }
@@ -193,7 +192,7 @@ fn ensure_not_reserved(path: &RelPath) -> Result<(), DomainError> {
 }
 
 fn not_allowed(seq: u64) -> DomainError {
-    invalid("operazione non ammessa in questa fase", Some(seq))
+    invalid(JournalReason::OpNotAllowedInPhase, Some(seq))
 }
 
 /// Il numero di sequenza atteso alla posizione `index` (0-based), se rappresentabile.
@@ -205,10 +204,10 @@ fn expected_seq(index: usize) -> Option<u64> {
 /// e l'istante non può tornare indietro.
 fn check_history_step(prev: &StateChange, next: &StateChange) -> Result<(), DomainError> {
     if next.at() < prev.at() {
-        return Err(invalid("timestamp decrescente", None));
+        return Err(invalid(JournalReason::TimestampDecreasing, None));
     }
     if !prev.state().leads_to(next.state()) {
-        return Err(invalid("passaggio di stato non ammesso", None));
+        return Err(invalid(JournalReason::HistoryStepNotAllowed, None));
     }
     Ok(())
 }
@@ -291,13 +290,10 @@ impl Journal {
         self.check_not_before_last(at)?;
         let instance_ops = || self.ops.iter().filter(|o| o.phase().touches_instance());
         if next == TxnState::Committed && instance_ops().any(|o| o.status() != OpStatus::Done) {
-            return Err(invalid("commit con operazioni non completate", None));
+            return Err(invalid(JournalReason::CommitWithPendingOps, None));
         }
         if next == TxnState::RolledBack && instance_ops().any(|o| o.status() != OpStatus::Undone) {
-            return Err(invalid(
-                "rollback concluso con operazioni non annullate",
-                None,
-            ));
+            return Err(invalid(JournalReason::RollbackWithUnundoneOps, None));
         }
         let mut state_history = self.state_history;
         state_history.push(StateChange::new(next, at));
@@ -333,13 +329,13 @@ impl Journal {
             .iter()
             .enumerate()
             .find(|(_, o)| o.seq() == seq)
-            .ok_or_else(|| invalid("operazione inesistente", Some(seq)))?;
+            .ok_or_else(|| invalid(JournalReason::OpNotFound, Some(seq)))?;
         self.check_status_change(current, status)?;
         let updated = current.clone().with_status(status);
         let mut ops = self.ops;
         let slot = ops
             .get_mut(index)
-            .ok_or_else(|| invalid("operazione inesistente", Some(seq)))?;
+            .ok_or_else(|| invalid(JournalReason::OpNotFound, Some(seq)))?;
         *slot = updated;
         Ok(Self { ops, ..self })
     }
@@ -359,18 +355,15 @@ impl Journal {
     ) -> Result<Self, DomainError> {
         let previous = self
             .previous_snapshot
-            .ok_or_else(|| invalid("nessuno snapshot precedente", None))?;
+            .ok_or_else(|| invalid(JournalReason::NoPreviousSnapshot, None))?;
         if !previous.status().can_become(status) {
             return Err(invalid(
-                "cambio di stato dello snapshot precedente non ammesso",
+                JournalReason::PreviousSnapshotStatusNotAllowed,
                 None,
             ));
         }
         if status != SnapshotStatus::Retained && self.state != TxnState::Committed {
-            return Err(invalid(
-                "purge dello snapshot precedente prima del commit",
-                None,
-            ));
+            return Err(invalid(JournalReason::PurgeBeforeCommit, None));
         }
         Ok(Self {
             previous_snapshot: Some(previous.with_status(status)),
@@ -392,7 +385,7 @@ impl Journal {
             Some(last) => last
                 .seq()
                 .checked_add(1)
-                .ok_or_else(|| invalid("numero di sequenza esaurito", Some(last.seq()))),
+                .ok_or_else(|| invalid(JournalReason::SeqExhausted, Some(last.seq()))),
         }
     }
 
@@ -406,7 +399,7 @@ impl Journal {
 
     fn check_not_before_last(&self, at: Timestamp) -> Result<(), DomainError> {
         if self.state_history.last().is_some_and(|last| at < last.at()) {
-            return Err(invalid("timestamp decrescente", None));
+            return Err(invalid(JournalReason::TimestampDecreasing, None));
         }
         Ok(())
     }
@@ -425,7 +418,7 @@ impl Journal {
         if allowed {
             Ok(())
         } else {
-            Err(invalid("fase non ammessa nello stato attuale", Some(seq)))
+            Err(invalid(JournalReason::PhaseNotAllowedInState, Some(seq)))
         }
     }
 
@@ -451,10 +444,7 @@ impl Journal {
                 if self.is_own(to, "snapshot") {
                     Ok(())
                 } else {
-                    Err(invalid(
-                        "lo snapshot deve finire nella propria snapshot/",
-                        Some(seq),
-                    ))
+                    Err(invalid(JournalReason::SnapshotNotInOwnDir, Some(seq)))
                 }
             }
             JournalOpKind::Write { .. } | JournalOpKind::Delete { .. } => Err(not_allowed(seq)),
@@ -468,10 +458,7 @@ impl Journal {
                 if self.is_own(from, "staging") {
                     Ok(())
                 } else {
-                    Err(invalid(
-                        "l'apply deve partire dalla propria staging/",
-                        Some(seq),
-                    ))
+                    Err(invalid(JournalReason::ApplyNotFromOwnStaging, Some(seq)))
                 }
             }
             JournalOpKind::Write { path, .. } => ensure_not_reserved(path),
@@ -485,12 +472,14 @@ impl Journal {
                 let previous = self
                     .previous_snapshot
                     .map(|p| txn_dir(p.txn_id()))
-                    .ok_or_else(|| invalid("purge senza snapshot precedente", Some(seq)))?;
+                    .ok_or_else(|| {
+                        invalid(JournalReason::PurgeWithoutPreviousSnapshot, Some(seq))
+                    })?;
                 if path.is_same_or_under(&previous, PathCase::Sensitive) {
                     Ok(())
                 } else {
                     Err(invalid(
-                        "il purge riguarda solo lo snapshot precedente",
+                        JournalReason::PurgeOutsidePreviousSnapshot,
                         Some(seq),
                     ))
                 }
@@ -507,10 +496,7 @@ impl Journal {
                 if self.is_own(path, "staging") || self.is_own(path, "tmp") {
                     Ok(())
                 } else {
-                    Err(invalid(
-                        "il cleanup riguarda solo staging/ e tmp/",
-                        Some(seq),
-                    ))
+                    Err(invalid(JournalReason::CleanupOutsideOwnDirs, Some(seq)))
                 }
             }
             JournalOpKind::Move { .. }
@@ -555,19 +541,19 @@ impl Journal {
                 | (OpStatus::Undone, OpStatus::Undone)
         );
         if !legal {
-            return Err(invalid("cambio di stato dell'operazione non ammesso", seq));
+            return Err(invalid(JournalReason::OpStatusChangeNotAllowed, seq));
         }
         if status == OpStatus::Undone && !op.phase().touches_instance() {
-            return Err(invalid("una cancellazione definitiva non si annulla", seq));
+            return Err(invalid(JournalReason::PurgeNotUndoable, seq));
         }
         if status == OpStatus::Undone && self.state != TxnState::RollingBack {
-            return Err(invalid("annullamento fuori dal rollback", seq));
+            return Err(invalid(JournalReason::UndoOutsideRollback, seq));
         }
         if status == OpStatus::Done
             && op.phase().touches_instance()
             && self.state != TxnState::Applying
         {
-            return Err(invalid("operazione sull'istanza fuori da Applying", seq));
+            return Err(invalid(JournalReason::InstanceOpOutsideApplying, seq));
         }
         if status == OpStatus::Done && overwrites(op.phase(), op.pre()) {
             self.ensure_covered(op.op().destination(), seq, true)?;
@@ -579,10 +565,7 @@ impl Journal {
         if self.is_own(path, "baseline") {
             Ok(())
         } else {
-            Err(invalid(
-                "la baseline sta nella propria baseline/ (P-B1)",
-                None,
-            ))
+            Err(invalid(JournalReason::BaselineNotOwn, None))
         }
     }
 
@@ -592,7 +575,7 @@ impl Journal {
             .op_seq()
             .filter(|seq| !self.ops.iter().any(|o| o.seq() == *seq));
         if let Some(seq) = missing_op {
-            return Err(invalid("errore su operazione inesistente", Some(seq)));
+            return Err(invalid(JournalReason::ErrorOnMissingOp, Some(seq)));
         }
         if !self
             .state_history
@@ -600,7 +583,7 @@ impl Journal {
             .any(|c| c.state() == record.state())
         {
             return Err(invalid(
-                "errore in uno stato mai attraversato",
+                JournalReason::ErrorStateNotTraversed,
                 record.op_seq(),
             ));
         }
@@ -610,7 +593,7 @@ impl Journal {
     /// Verifica completa, usata dopo la deserializzazione.
     fn validate(&self) -> Result<(), DomainError> {
         if self.schema_version != SCHEMA_VERSION {
-            return Err(invalid("schema_version non supportata", None));
+            return Err(invalid(JournalReason::UnsupportedSchemaVersion, None));
         }
         self.check_history()?;
         self.check_ops()?;
@@ -630,15 +613,15 @@ impl Journal {
         let first = self
             .state_history
             .first()
-            .ok_or_else(|| invalid("cronologia degli stati vuota", None))?;
+            .ok_or_else(|| invalid(JournalReason::HistoryEmpty, None))?;
         if first.state() != TxnState::Created {
-            return Err(invalid("la cronologia deve iniziare da Created", None));
+            return Err(invalid(JournalReason::HistoryNotStartingAtCreated, None));
         }
         if self.state_history.iter().any(|c| c.at() < self.created_at) {
-            return Err(invalid("timestamp anteriore alla creazione", None));
+            return Err(invalid(JournalReason::TimestampBeforeCreation, None));
         }
         if self.state_history.last().map(StateChange::state) != Some(self.state) {
-            return Err(invalid("cronologia degli stati incoerente", None));
+            return Err(invalid(JournalReason::HistoryInconsistent, None));
         }
         for pair in self.state_history.windows(2) {
             if let [prev, next] = pair {
@@ -651,10 +634,7 @@ impl Journal {
     fn check_ops(&self) -> Result<(), DomainError> {
         for (index, op) in self.ops.iter().enumerate() {
             if expected_seq(index) != Some(op.seq()) {
-                return Err(invalid(
-                    "numeri di sequenza non consecutivi",
-                    Some(op.seq()),
-                ));
+                return Err(invalid(JournalReason::SeqGap, Some(op.seq())));
             }
             self.check_op_shape(op.phase(), op.op(), op.seq())?;
             self.validate_op_against_state(op)?;
@@ -687,10 +667,7 @@ impl Journal {
         if confirmed {
             Ok(())
         } else {
-            Err(invalid(
-                "purge senza conferma dello snapshot precedente",
-                seq,
-            ))
+            Err(invalid(JournalReason::PurgeNotConfirmed, seq))
         }
     }
 
@@ -698,18 +675,12 @@ impl Journal {
         let seq = Some(op.seq());
         if op.phase().touches_instance() {
             if !self.instance_op_allowed(op.status()) {
-                return Err(invalid(
-                    "operazione sull'istanza incoerente con lo stato",
-                    seq,
-                ));
+                return Err(invalid(JournalReason::InstanceOpInconsistentWithState, seq));
             }
         } else if !self.state.is_terminal()
             || (op.phase() == Phase::Purge && self.state != TxnState::Committed)
         {
-            return Err(invalid(
-                "cancellazione definitiva fuori da uno stato terminale",
-                seq,
-            ));
+            return Err(invalid(JournalReason::DeleteOutsideTerminal, seq));
         }
         if op.phase() == Phase::Purge {
             self.check_purge_confirmed(seq)?;
@@ -763,3 +734,6 @@ impl From<Journal> for JournalRepr {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

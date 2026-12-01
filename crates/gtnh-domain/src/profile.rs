@@ -1,7 +1,7 @@
 //! Profilo nuovo (M2-B, salvato in TOML dal core). D3: nessuna lettura della config legacy.
 
 use crate::channel::Channel;
-use crate::error::ValidationError;
+use crate::error::{ProfileReason, ValidationError};
 use crate::ids::{FileName, ProfileName};
 use crate::instance::Instance;
 use crate::version::InstalledVersion;
@@ -30,7 +30,7 @@ struct ProfileRepr {
 }
 
 const OVERLAP: ValidationError = ValidationError::Profile {
-    reason: "una mod non può essere sia custom sia override",
+    reason: ProfileReason::CustomAndOverride,
 };
 
 impl Profile {

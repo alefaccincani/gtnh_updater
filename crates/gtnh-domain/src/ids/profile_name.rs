@@ -1,6 +1,6 @@
 //! Nome di un profilo: diventa parte di un nome file, quindi è ristretto all'ASCII sicuro.
 
-use crate::error::ValidationError;
+use crate::error::{ProfileNameReason, ValidationError};
 
 const MAX_LEN: usize = 64;
 
@@ -13,14 +13,14 @@ pub struct ProfileName(String);
 impl ProfileName {
     pub fn parse(input: &str) -> Result<Self, ValidationError> {
         let reason = if input.is_empty() || input.len() > MAX_LEN {
-            Some("lunghezza fuori da 1–64")
+            Some(ProfileNameReason::LengthOutOfRange)
         } else if input.starts_with(' ') || input.ends_with(' ') {
-            Some("spazio iniziale o finale")
+            Some(ProfileNameReason::EdgeSpace)
         } else if !input
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-'))
         {
-            Some("ammessi solo lettere ASCII, cifre, spazio, `_` e `-`")
+            Some(ProfileNameReason::DisallowedChars)
         } else {
             None
         };
