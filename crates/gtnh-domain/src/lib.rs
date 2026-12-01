@@ -2,9 +2,11 @@
 //!
 //! Ogni tipo valida i propri invarianti nel costruttore: un valore che esiste è valido.
 
+pub mod channel;
 pub mod error;
 pub mod hash;
 pub mod ids;
 pub mod time;
+pub mod version;
 
 pub use error::ValidationError;

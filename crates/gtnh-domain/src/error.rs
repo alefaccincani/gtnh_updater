@@ -32,4 +32,12 @@ pub enum ValidationError {
     },
     #[error("UUID non valido `{input}`: {reason}")]
     Uuid { input: String, reason: &'static str },
+    #[error("versione GTNH non valida `{input}`: {reason}")]
+    Version { input: String, reason: &'static str },
+    #[error("etichetta di release non valida `{input}`: {reason}")]
+    ReleaseLabel { input: String, reason: &'static str },
+    #[error("tag nightly non valido `{input}`: {reason}")]
+    NightlyTag { input: String, reason: &'static str },
+    #[error("il canale Release non è un canale nightly")]
+    NotNightly,
 }
