@@ -100,3 +100,18 @@ Sono registrate nel ROADMAP §10 e nei gate di M3 e M4.
 4. **Redazione dei log.** Ogni URL passa da `SafeUrl`. Serve anche un test che fallisca quando si formatta un URL non sanificato (SEC, raccomandazione 4).
 5. **Verifica su Windows.** H-6 e H-7 vanno rieseguiti sul runner Windows della CI (SEC, raccomandazione 7). Per H-7 serve anche `GetFinalPathNameByHandle` in M4.
 6. **`Journal::transition(Abort)` da `Applying`.** Questa transizione non registra l'errore: lo deve fare il core (FH, nota finale).
+
+## Revisione finale delle correzioni
+
+Revisore: `ecc:rust-reviewer`, sul delta `7342913..b3f6001`. Sei dei sette HIGH risultano chiusi; H-5 è chiuso
+solo in parte. La revisione ha trovato anche sette difetti nuovi (F1–F7):
+
+| ID | Severità | Difetto | Esito |
+|---|---|---|---|
+| F1 | HIGH | In lettura un apply `Intent` che sovrascrive un percorso non coperto viene accettato | corretto in `9ca714b`: regola unica per stato in `journal/coverage.rs` |
+| F2 | HIGH | Un mutatore accetta l'annullamento di uno snapshot prima dell'apply che protegge; il journal risultante non si rilegge | corretto in `9ca714b`. Un proptest verifica che i mutatori non producano journal rifiutati da `validate` |
+| F3 | MEDIUM | Con una password contenente `/` non codificato, `SafeUrl` non toglie le credenziali (H-5 parziale) | corretto in `581a2d0`: redazione fail-closed fino all'ultimo `@` |
+| F4 | MEDIUM | Braccio `_` in `is_retryable` e `os_code` | corretto in `581a2d0` |
+| F5 | LOW | `HistoryEntry.unverified` non viene rivalidato in lettura | limite accettato, registrato nel ROADMAP §10 |
+| F6 | LOW | `COM0` riservato e `LPT0` no | verificato sulla fonte Microsoft: coerente, commento aggiornato in `581a2d0` |
+| F7 | LOW | Falsi positivi della regola 8.3 (`backup~1.cfg`) | costo accettato dall'utente con la decisione su F3 |

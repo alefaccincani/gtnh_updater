@@ -111,6 +111,12 @@ Si percorrono le operazioni in ordine inverso osservando il filesystem prima di 
 | | hash diverso | errore registrato, resta `RollingBack` |
 
 Le operazioni `undone` vengono saltate: rieseguire il rollback converge sempre allo stesso risultato.
+
+Il journal impone l'ordine inverso. Uno snapshot può diventare `undone` solo quando tutti gli apply che
+sovrascrivono un percorso da esso coperto sono già `undone`, a meno che un altro snapshot valido li copra ancora
+(motivo `SnapshotUndoneBeforeDependentApply`). Senza questa regola il motore potrebbe scrivere un journal che il
+recovery non riesce a rileggere (revisione finale di M2, F2). Un proptest verifica che ogni journal accettato dai
+mutatori superi anche `validate`.
 Non esiste completamento in avanti di un update interrotto.
 
 ## Avvio e recovery
