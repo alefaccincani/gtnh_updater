@@ -433,23 +433,11 @@ fn history_entry_json_roundtrip_keeps_a_valid_entry() {
     assert_eq!(back, entry);
     assert_eq!(back.channel(), Channel::Release);
     assert!(back.unverified());
-    assert_eq!(back.warnings(), &[unverified_pack()]);
 }
 
 #[test]
 fn history_entry_json_rejects_a_channel_that_differs_from_the_target_version() {
     let mut json = serde_json::to_value(history_entry(vec![])).unwrap();
     json["channel"] = serde_json::json!("daily");
-    assert!(serde_json::from_value::<HistoryEntry>(json).is_err());
-}
-
-#[test]
-fn history_entry_json_rejects_unverified_flag_that_contradicts_the_warnings() {
-    let mut json = serde_json::to_value(history_entry(vec![unverified_pack()])).unwrap();
-    json["unverified"] = serde_json::json!(false);
-    assert!(serde_json::from_value::<HistoryEntry>(json).is_err());
-
-    let mut json = serde_json::to_value(history_entry(vec![])).unwrap();
-    json["unverified"] = serde_json::json!(true);
     assert!(serde_json::from_value::<HistoryEntry>(json).is_err());
 }

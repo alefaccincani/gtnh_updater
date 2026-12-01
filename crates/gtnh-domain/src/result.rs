@@ -59,8 +59,7 @@ impl UpdateResult {
     }
 }
 
-/// Invarianti in lettura: `channel` è quello della versione di arrivo; `unverified` è coerente
-/// con `warnings` (stessa regola di [`HistoryEntry::from_result`]).
+/// Invariante in lettura: `channel` è quello della versione di arrivo.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "HistoryEntryRepr", into = "HistoryEntryRepr")]
 pub struct HistoryEntry {
@@ -72,7 +71,6 @@ pub struct HistoryEntry {
     channel: Channel,
     outcome: UpdateOutcome,
     unverified: bool,
-    warnings: Vec<PlanWarning>,
     summary: String,
 }
 
@@ -86,7 +84,6 @@ struct HistoryEntryRepr {
     channel: Channel,
     outcome: UpdateOutcome,
     unverified: bool,
-    warnings: Vec<PlanWarning>,
     summary: String,
 }
 
@@ -98,11 +95,6 @@ impl TryFrom<HistoryEntryRepr> for HistoryEntry {
                 reason: "canale diverso da quello della versione di arrivo",
             });
         }
-        if r.unverified != r.warnings.iter().any(PlanWarning::is_unverified) {
-            return Err(ValidationError::HistoryEntry {
-                reason: "flag unverified incoerente con gli avvisi",
-            });
-        }
         Ok(Self {
             at: r.at,
             profile: r.profile,
@@ -112,7 +104,6 @@ impl TryFrom<HistoryEntryRepr> for HistoryEntry {
             channel: r.channel,
             outcome: r.outcome,
             unverified: r.unverified,
-            warnings: r.warnings,
             summary: r.summary,
         })
     }
@@ -129,7 +120,6 @@ impl From<HistoryEntry> for HistoryEntryRepr {
             channel: e.channel,
             outcome: e.outcome,
             unverified: e.unverified,
-            warnings: e.warnings,
             summary: e.summary,
         }
     }
@@ -151,7 +141,6 @@ impl HistoryEntry {
             channel: result.to.channel(),
             outcome: result.outcome,
             unverified: result.warnings.iter().any(PlanWarning::is_unverified),
-            warnings: result.warnings.clone(),
             summary,
         }
     }
@@ -167,11 +156,9 @@ impl HistoryEntry {
     }
 
     #[must_use]
+    /// Dato registrato alla costruzione da [`HistoryEntry::from_result`], non rivalidato in
+    /// lettura: la regola dipende dagli avvisi del risultato, che l'entry non conserva.
     pub fn unverified(&self) -> bool {
         self.unverified
-    }
-
-    pub fn warnings(&self) -> &[PlanWarning] {
-        &self.warnings
     }
 }
