@@ -9,6 +9,7 @@ use gtnh_domain::txn::{TxnErrorRecord, TxnState};
 
 /// Esito del confronto tra la radice registrata nel journal e quella trovata (U7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum IdentityCheck {
     Matches,
     /// Istanza spostata: UUID uguale, path canonico diverso.
@@ -26,6 +27,7 @@ impl IdentityCheck {
 
 /// Fasi della pipeline (ROADMAP M5), mostrate nella schermata di progresso.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ProgressPhase {
     Discovery,
     Download,
@@ -68,6 +70,7 @@ impl ProgressEvent {
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum Event {
     /// All'avvio: transazione non conclusa trovata in una radice dei profili.
     PendingTransaction {

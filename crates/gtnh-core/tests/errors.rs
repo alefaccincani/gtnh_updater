@@ -4,7 +4,10 @@ use gtnh_core::app::error::{
     ConfigError, CoreError, ErrorKind, FsError, FsOp, HttpError, IntegrityError, PlatformError,
     RecoveryError, SafeUrl, TxnError,
 };
-use gtnh_core::app::{DomainError, Phase, Timestamp, TxnState};
+use gtnh_core::app::{
+    ConfirmationKind, DomainError, Phase, RelPath, Timestamp, TxnId, TxnState, ValidationError,
+};
+use gtnh_domain::txn::TxnEvent;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::PathBuf;
@@ -219,4 +222,151 @@ fn transaction_error_record_carries_code_detail_and_os_code() {
         "la catena delle cause è conservata: {}",
         record.detail()
     );
+}
+
+#[test]
+fn safe_url_removes_userinfo() {
+    let cases = [
+        (
+            "https://user:s3cret@example.com/a?token=1#f",
+            "https://example.com/a",
+        ),
+        ("https://user@example.com/a", "https://example.com/a"),
+        ("https://user:p@ss@example.com/a", "https://example.com/a"),
+        ("https://h/a@b", "https://h/a@b"),
+        ("https://h/a@b?x=1", "https://h/a@b"),
+        ("https://h?x@y", "https://h"),
+        ("user:pass@example.com/a", "example.com/a"),
+        ("https://example.com", "https://example.com"),
+    ];
+    for (raw, expected) in cases {
+        assert_eq!(SafeUrl::new(raw).as_str(), expected, "input: {raw}");
+    }
+}
+
+#[test]
+fn safe_url_percent_encodes_control_characters() {
+    assert_eq!(
+        SafeUrl::new("https://ex.com/a\n\u{1b}[31mX").as_str(),
+        "https://ex.com/a%0A%1B[31mX"
+    );
+    assert_eq!(
+        SafeUrl::new("https://ex.com/\u{7f}\u{85}").as_str(),
+        "https://ex.com/%7F%C2%85"
+    );
+}
+
+#[test]
+fn domain_errors_have_distinct_stable_codes() {
+    let path = || RelPath::parse("mods/a.jar").unwrap();
+    let cases: Vec<(DomainError, &str)> = vec![
+        (ValidationError::NotNightly.into(), "domain.validation"),
+        (
+            DomainError::UnprotectedOp {
+                path: path(),
+                seq: Some(3),
+            },
+            "domain.unprotected_op",
+        ),
+        (
+            DomainError::ReservedPath { path: path() },
+            "domain.reserved_path",
+        ),
+        (
+            DomainError::InvalidPlan { reason: "x" },
+            "domain.invalid_plan",
+        ),
+        (
+            DomainError::PlanNotApprovable {
+                missing: vec![ConfirmationKind::UnverifiedArtifacts],
+            },
+            "domain.plan_not_approvable",
+        ),
+        (
+            DomainError::InvalidTransition {
+                from: TxnState::Created,
+                event: TxnEvent::Commit,
+            },
+            "domain.invalid_transition",
+        ),
+        (
+            DomainError::InvalidJournal {
+                reason: "x",
+                seq: None,
+            },
+            "domain.invalid_journal",
+        ),
+    ];
+    for (domain, code) in cases {
+        let core = CoreError::from(domain);
+        assert_eq!(core.code(), code);
+        let record = core
+            .to_record(
+                Timestamp::from_unix_millis(1),
+                TxnState::Created,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(record.kind(), code);
+    }
+}
+
+#[test]
+fn retryable_and_recoverable_are_separate_flags() {
+    let identity: CoreError = RecoveryError::IdentityMismatch {
+        expected: PathBuf::from("/a"),
+        found: None,
+        instance_id_matches: false,
+    }
+    .into();
+    let u = identity.to_user();
+    assert!(!u.retryable, "IdentityMismatch non si ritenta da solo");
+    assert!(u.recoverable, "IdentityMismatch ha un'azione dell'utente");
+    assert!(u.hint.is_some());
+
+    let timeout = CoreError::from(HttpError::Timeout {
+        url: SafeUrl::new("https://x"),
+    })
+    .to_user();
+    assert!(timeout.retryable && timeout.recoverable);
+
+    let not_found = CoreError::from(HttpError::Status {
+        url: SafeUrl::new("https://x"),
+        code: 404,
+    })
+    .to_user();
+    assert!(!not_found.retryable && !not_found.recoverable);
+
+    let locked = CoreError::from(TxnError::Locked).to_user();
+    assert!(!locked.retryable && locked.recoverable);
+
+    let validation = CoreError::from(ValidationError::NotNightly).to_user();
+    assert!(!validation.retryable && !validation.recoverable);
+}
+
+#[test]
+fn retryable_implies_recoverable_for_every_sample() {
+    for e in samples() {
+        let u = e.to_user();
+        assert!(
+            !u.retryable || u.recoverable,
+            "{} è ritentabile ma non recuperabile",
+            u.code
+        );
+    }
+}
+
+#[test]
+fn recovery_conflicts_suggest_inspecting_the_transaction() {
+    let e: CoreError = RecoveryError::Conflict {
+        txn_id: TxnId::parse("6f1c2a4e-8b0d-4c3e-9a55-0d2f4e6a7b8c").unwrap(),
+        seq: 2,
+        path: RelPath::parse("mods/a.jar").unwrap(),
+    }
+    .into();
+    let u = e.to_user();
+    assert!(u.hint.is_some());
+    assert!(u.recoverable);
+    assert!(!u.retryable);
 }
