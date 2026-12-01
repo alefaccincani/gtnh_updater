@@ -23,3 +23,17 @@ Il core espone solo `gtnh_core::app`: `Command` in ingresso, `Event` in uscita, 
 
 - **+** TUI testabile con eventi finti; un solo punto d'ingresso.
 - **−** Ogni tipo del dominio usato dalla UI va re-esportato.
+
+## Aggiornamento 2026-12-01 (revisione M2)
+
+Decisione dell'utente (RR#15): i tipi pubblici di `gtnh_core::app` che possono cambiare nel tempo sono marcati `#[non_exhaustive]`.
+
+- **Marcati:** `CoreError`, `ErrorKind`, `FsError`, `HttpError`, `IntegrityError`, `TxnError`, `RecoveryError`, `ConfigError`, `PlatformError`, `Command`, `Event`, `IdentityCheck`, `ProgressPhase`.
+- **Non marcati:** `FsOp`, `VersionChoice`, `PlanId`, `OpId`. Sono tipi che la TUI costruisce.
+- `DomainError` resta esaustivo di proposito. `CoreError::code` lo copre con un `match` esaustivo: una variante nuova di `DomainError` obbliga ad aggiornare la tabella dei codici.
+
+**Conseguenze**
+
+- Ogni `match` della TUI su un tipo marcato deve avere un braccio `_`. Il braccio decide cosa fare con una variante sconosciuta: un messaggio generico e il log del codice dell'errore.
+- Il compilatore non avvisa più la TUI quando nasce una variante di un tipo marcato.
+- Rinvio a M3 (L-2): `PlanId::new` e `OpId::new` restano pubblici, e `ProfileDraft` ha campi pubblici, finché il `Core` non emette gli ID.
