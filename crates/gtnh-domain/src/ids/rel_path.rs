@@ -30,6 +30,15 @@ impl RelPath {
         Ok(Self(input.to_owned()))
     }
 
+    /// Costruisce da una stringa già nota come valida (uso interno: UUID, `FileName`).
+    pub(crate) fn from_trusted(path: String) -> Self {
+        debug_assert!(
+            validate_rel_path(&path).is_ok(),
+            "percorso interno non valido"
+        );
+        Self(path)
+    }
+
     /// Costruisce da un segmento già validato (uso interno: `FileName`).
     pub(crate) fn from_valid_segment(segment: String) -> Self {
         Self(segment)

@@ -12,7 +12,9 @@ pub mod mod_info;
 pub mod plan;
 pub mod profile;
 pub mod result;
+pub mod snapshot;
 pub mod time;
+pub mod txn;
 pub mod version;
 
 pub use error::{DomainError, ValidationError};

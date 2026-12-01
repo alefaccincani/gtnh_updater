@@ -3,6 +3,7 @@
 
 use crate::ids::RelPath;
 use crate::plan::ConfirmationKind;
+use crate::txn::{TxnEvent, TxnState};
 use thiserror::Error;
 
 /// Motivo per cui una stringa non è un [`crate::ids::RelPath`] valido.
@@ -53,6 +54,10 @@ pub enum ValidationError {
     ModMetadata { reason: &'static str },
     #[error("manifest non valido: {reason}")]
     Manifest { reason: &'static str },
+    #[error("record di errore non valido: {reason}")]
+    ErrorRecord { reason: &'static str },
+    #[error("identità della radice non valida: {reason}")]
+    RootIdentity { reason: &'static str },
 }
 
 /// Violazione di una regola che coinvolge più valori del dominio.
@@ -68,4 +73,11 @@ pub enum DomainError {
     InvalidPlan { reason: &'static str },
     #[error("conferme mancanti: {missing:?}")]
     PlanNotApprovable { missing: Vec<ConfirmationKind> },
+    #[error("transizione non ammessa: {from:?} + {event:?}")]
+    InvalidTransition { from: TxnState, event: TxnEvent },
+    #[error("journal non valido: {reason} (op {seq:?})")]
+    InvalidJournal {
+        reason: &'static str,
+        seq: Option<u64>,
+    },
 }
