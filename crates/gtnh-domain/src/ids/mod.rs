@@ -35,8 +35,10 @@ mod file_name;
 mod mod_id;
 mod profile_name;
 mod rel_path;
+mod uuid_ids;
 
 pub use file_name::FileName;
 pub use mod_id::ModId;
 pub use profile_name::ProfileName;
 pub use rel_path::{PathCase, RESERVED_TOOL_DIR, RelPath};
+pub use uuid_ids::{InstanceId, TxnId};

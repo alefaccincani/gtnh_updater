@@ -25,4 +25,11 @@ pub enum ValidationError {
     FileName { input: String, issue: RelPathIssue },
     #[error("nome profilo non valido `{input}`: {reason}")]
     ProfileName { input: String, reason: &'static str },
+    #[error("hash {algorithm} non valido: {reason}")]
+    Hash {
+        algorithm: &'static str,
+        reason: &'static str,
+    },
+    #[error("UUID non valido `{input}`: {reason}")]
+    Uuid { input: String, reason: &'static str },
 }
