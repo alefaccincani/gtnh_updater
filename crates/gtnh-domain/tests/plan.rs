@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use gtnh_domain::DomainError;
-use gtnh_domain::channel::Channel;
+use gtnh_domain::channel::{Channel, NightlyChannel};
 use gtnh_domain::ids::{FileName, ModId, ProfileName, RelPath, TxnId};
 use gtnh_domain::instance::Target;
 use gtnh_domain::plan::{
@@ -9,7 +9,7 @@ use gtnh_domain::plan::{
 };
 use gtnh_domain::result::{HistoryEntry, UpdateOutcome, UpdateResult};
 use gtnh_domain::time::Timestamp;
-use gtnh_domain::version::{GtnhVersion, InstalledVersion, ReleaseEntry, ReleaseLabel};
+use gtnh_domain::version::{GtnhVersion, InstalledVersion, NightlyTag, ReleaseEntry, ReleaseLabel};
 use std::collections::BTreeSet;
 
 fn rel(s: &str) -> RelPath {
@@ -281,4 +281,175 @@ fn downgrade_warning_is_added_automatically() {
     assert_eq!(p.warnings(), &[PlanWarning::Downgrade]);
     let up = plan(vec![PlannedOp::Replace(rel("mods"))], &["mods"], vec![]).unwrap();
     assert!(up.warnings().is_empty());
+}
+
+fn nightly(channel: NightlyChannel, tag: &str) -> InstalledVersion {
+    InstalledVersion::Nightly {
+        channel,
+        tag: NightlyTag::parse(tag).unwrap(),
+    }
+}
+
+fn plan_between(from: Option<InstalledVersion>, to: InstalledVersion) -> UpdatePlan {
+    UpdatePlan::new(
+        Target::Client,
+        from,
+        to,
+        vec![PlannedOp::Replace(rel("mods"))],
+        scope(&["mods"]),
+        vec![],
+        false,
+    )
+    .unwrap()
+}
+
+const OLDER_TAG: &str = "2.9.0-nightly-2026-05-10";
+const NEWER_TAG: &str = "2.9.0-nightly-2026-05-11";
+
+#[test]
+fn release_to_nightly_is_a_channel_switch_not_a_downgrade() {
+    let p = plan_between(
+        Some(release("2.9.1")),
+        nightly(NightlyChannel::Daily, NEWER_TAG),
+    );
+    assert_eq!(
+        p.warnings(),
+        &[PlanWarning::ChannelSwitch {
+            from: Channel::Release,
+            to: Channel::Daily,
+        }]
+    );
+}
+
+#[test]
+fn nightly_to_release_is_a_channel_switch_not_a_downgrade() {
+    let p = plan_between(
+        Some(nightly(NightlyChannel::Experimental, NEWER_TAG)),
+        release("2.9.1"),
+    );
+    assert_eq!(
+        p.warnings(),
+        &[PlanWarning::ChannelSwitch {
+            from: Channel::Experimental,
+            to: Channel::Release,
+        }]
+    );
+}
+
+#[test]
+fn switching_between_nightly_channels_is_a_channel_switch() {
+    let p = plan_between(
+        Some(nightly(NightlyChannel::Daily, NEWER_TAG)),
+        nightly(NightlyChannel::Experimental, NEWER_TAG),
+    );
+    assert_eq!(
+        p.warnings(),
+        &[PlanWarning::ChannelSwitch {
+            from: Channel::Daily,
+            to: Channel::Experimental,
+        }]
+    );
+}
+
+#[test]
+fn nightly_to_older_nightly_tag_is_a_downgrade() {
+    let p = plan_between(
+        Some(nightly(NightlyChannel::Daily, NEWER_TAG)),
+        nightly(NightlyChannel::Daily, OLDER_TAG),
+    );
+    assert_eq!(p.warnings(), &[PlanWarning::Downgrade]);
+}
+
+#[test]
+fn nightly_to_newer_nightly_tag_has_no_warning() {
+    let p = plan_between(
+        Some(nightly(NightlyChannel::Daily, OLDER_TAG)),
+        nightly(NightlyChannel::Daily, NEWER_TAG),
+    );
+    assert!(p.warnings().is_empty());
+}
+
+#[test]
+fn older_nightly_tag_on_another_channel_reports_both_warnings() {
+    let p = plan_between(
+        Some(nightly(NightlyChannel::Daily, NEWER_TAG)),
+        nightly(NightlyChannel::Experimental, OLDER_TAG),
+    );
+    assert_eq!(
+        p.warnings(),
+        &[
+            PlanWarning::Downgrade,
+            PlanWarning::ChannelSwitch {
+                from: Channel::Daily,
+                to: Channel::Experimental,
+            },
+        ]
+    );
+}
+
+#[test]
+fn first_install_has_no_version_warnings() {
+    let p = plan_between(None, nightly(NightlyChannel::Daily, NEWER_TAG));
+    assert!(p.warnings().is_empty());
+}
+
+#[test]
+fn channel_switch_is_not_a_confirmation() {
+    let w = PlanWarning::ChannelSwitch {
+        from: Channel::Release,
+        to: Channel::Daily,
+    };
+    assert_eq!(w.confirmation(), None);
+    assert!(!w.is_unverified());
+}
+
+fn history_entry(warnings: Vec<PlanWarning>) -> HistoryEntry {
+    let result = UpdateResult::new(
+        TxnId::parse("6f1c2a4e-8b0d-4c3e-9a55-0d2f4e6a7b8c").unwrap(),
+        UpdateOutcome::Committed,
+        Some(release("2.9.1")),
+        release("2.9.2"),
+        warnings,
+    );
+    HistoryEntry::from_result(
+        Timestamp::from_unix_millis(5),
+        ProfileName::parse("server").unwrap(),
+        &result,
+        "+3 -1".to_owned(),
+    )
+}
+
+fn unverified_pack() -> PlanWarning {
+    PlanWarning::UnverifiedPack {
+        artifact: FileName::parse("pack.zip").unwrap(),
+    }
+}
+
+#[test]
+fn history_entry_json_roundtrip_keeps_a_valid_entry() {
+    let entry = history_entry(vec![unverified_pack()]);
+    let json = serde_json::to_string(&entry).unwrap();
+    let back: HistoryEntry = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, entry);
+    assert_eq!(back.channel(), Channel::Release);
+    assert!(back.unverified());
+    assert_eq!(back.warnings(), &[unverified_pack()]);
+}
+
+#[test]
+fn history_entry_json_rejects_a_channel_that_differs_from_the_target_version() {
+    let mut json = serde_json::to_value(history_entry(vec![])).unwrap();
+    json["channel"] = serde_json::json!("daily");
+    assert!(serde_json::from_value::<HistoryEntry>(json).is_err());
+}
+
+#[test]
+fn history_entry_json_rejects_unverified_flag_that_contradicts_the_warnings() {
+    let mut json = serde_json::to_value(history_entry(vec![unverified_pack()])).unwrap();
+    json["unverified"] = serde_json::json!(false);
+    assert!(serde_json::from_value::<HistoryEntry>(json).is_err());
+
+    let mut json = serde_json::to_value(history_entry(vec![])).unwrap();
+    json["unverified"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<HistoryEntry>(json).is_err());
 }

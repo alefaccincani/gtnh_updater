@@ -1,5 +1,6 @@
 //! Piano di aggiornamento e approvazione. L'apply accetta solo un [`ApprovedPlan`].
 
+use crate::channel::Channel;
 use crate::error::DomainError;
 use crate::ids::{FileName, ModId, PathCase, RelPath};
 use crate::instance::Target;
@@ -19,12 +20,14 @@ pub enum PlannedOp {
 }
 
 impl PlannedOp {
+    #[must_use]
     pub fn path(&self) -> &RelPath {
         match self {
             Self::Add(p) | Self::Replace(p) | Self::Remove(p) => p,
         }
     }
 
+    #[must_use]
     pub fn is_destructive(&self) -> bool {
         !matches!(self, Self::Add(_))
     }
@@ -47,6 +50,9 @@ pub enum ConfirmationKind {
 pub enum PlanWarning {
     /// F43: la versione di destinazione è precedente a quella installata.
     Downgrade,
+    /// Cambio di canale: l'ordine tra Release e Nightly non è definito, quindi non è un downgrade.
+    /// Avviso senza conferma.
+    ChannelSwitch { from: Channel, to: Channel },
     /// D4: pack ZIP senza sidecar `.sha256`, installato con avviso.
     UnverifiedPack { artifact: FileName },
     /// U2: richiede conferma.
@@ -56,9 +62,10 @@ pub enum PlanWarning {
 }
 
 impl PlanWarning {
+    #[must_use]
     pub fn confirmation(&self) -> Option<ConfirmationKind> {
         match self {
-            Self::Downgrade | Self::UnverifiedPack { .. } => None,
+            Self::Downgrade | Self::ChannelSwitch { .. } | Self::UnverifiedPack { .. } => None,
             Self::UnverifiedMavenArtifacts { .. } => Some(ConfirmationKind::UnverifiedArtifacts),
             Self::PreviousSnapshotHasForeignFiles { .. } => {
                 Some(ConfirmationKind::PurgeForeignSnapshot)
@@ -66,6 +73,7 @@ impl PlanWarning {
         }
     }
 
+    #[must_use]
     pub fn is_unverified(&self) -> bool {
         matches!(
             self,
@@ -125,7 +133,7 @@ impl UpdatePlan {
                 seq: None,
             });
         }
-        let warnings = with_downgrade(warnings, from.as_ref(), &to);
+        let warnings = with_transition_warnings(warnings, from.as_ref(), &to);
         Ok(Self {
             target,
             from,
@@ -137,26 +145,32 @@ impl UpdatePlan {
         })
     }
 
+    #[must_use]
     pub fn target(&self) -> Target {
         self.target
     }
 
+    #[must_use]
     pub fn from(&self) -> Option<&InstalledVersion> {
         self.from.as_ref()
     }
 
+    #[must_use]
     pub fn to(&self) -> &InstalledVersion {
         &self.to
     }
 
+    #[must_use]
     pub fn ops(&self) -> &[PlannedOp] {
         &self.ops
     }
 
+    #[must_use]
     pub fn snapshot_scope(&self) -> &BTreeSet<RelPath> {
         &self.snapshot_scope
     }
 
+    #[must_use]
     pub fn warnings(&self) -> &[PlanWarning] {
         &self.warnings
     }
@@ -199,25 +213,49 @@ fn is_covered(path: &RelPath, scope: &BTreeSet<RelPath>) -> bool {
         .any(|s| path.is_same_or_under(s, PathCase::Insensitive))
 }
 
-fn with_downgrade(
+/// Aggiunge gli avvisi di transizione di versione (downgrade, cambio di canale) senza duplicati.
+fn with_transition_warnings(
     warnings: Vec<PlanWarning>,
     from: Option<&InstalledVersion>,
     to: &InstalledVersion,
 ) -> Vec<PlanWarning> {
-    let is_downgrade = match (from, to) {
+    let transition = [
+        is_downgrade(from, to).then_some(PlanWarning::Downgrade),
+        channel_switch(from, to),
+    ];
+    transition
+        .into_iter()
+        .flatten()
+        .fold(warnings, |mut acc, warning| {
+            if !acc.contains(&warning) {
+                acc.push(warning);
+            }
+            acc
+        })
+}
+
+/// Release confrontate per versione; Nightly per data e base del tag (ordinamento derivato di
+/// [`NightlyTag`], la grammatica del tag è provvisoria fino a M3). Release e Nightly non sono
+/// confrontabili: nessun downgrade.
+fn is_downgrade(from: Option<&InstalledVersion>, to: &InstalledVersion) -> bool {
+    match (from, to) {
         (Some(InstalledVersion::Release(a)), InstalledVersion::Release(b)) => {
             b.version() < a.version()
         }
-        _ => false,
-    };
-    if is_downgrade && !warnings.contains(&PlanWarning::Downgrade) {
-        warnings
-            .into_iter()
-            .chain(std::iter::once(PlanWarning::Downgrade))
-            .collect()
-    } else {
-        warnings
+        (
+            Some(InstalledVersion::Nightly { tag: a, .. }),
+            InstalledVersion::Nightly { tag: b, .. },
+        ) => b < a,
+        (None, _)
+        | (Some(InstalledVersion::Release(_)), InstalledVersion::Nightly { .. })
+        | (Some(InstalledVersion::Nightly { .. }), InstalledVersion::Release(_)) => false,
     }
+}
+
+fn channel_switch(from: Option<&InstalledVersion>, to: &InstalledVersion) -> Option<PlanWarning> {
+    let from = from?.channel();
+    let to = to.channel();
+    (from != to).then_some(PlanWarning::ChannelSwitch { from, to })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -235,6 +273,7 @@ pub struct Approval {
 }
 
 impl Approval {
+    #[must_use]
     pub fn new(source: ApprovalSource, acknowledged: BTreeSet<ConfirmationKind>) -> Self {
         Self {
             source,
@@ -242,10 +281,12 @@ impl Approval {
         }
     }
 
+    #[must_use]
     pub fn source(&self) -> ApprovalSource {
         self.source
     }
 
+    #[must_use]
     pub fn acknowledged(&self) -> &BTreeSet<ConfirmationKind> {
         &self.acknowledged
     }
@@ -260,15 +301,18 @@ pub struct ApprovedPlan {
 }
 
 impl ApprovedPlan {
+    #[must_use]
     pub fn plan(&self) -> &UpdatePlan {
         &self.plan
     }
 
+    #[must_use]
     pub fn approval(&self) -> &Approval {
         &self.approval
     }
 
     /// Se falso, lo snapshot precedente resta `Retained` dopo il commit (U5).
+    #[must_use]
     pub fn purge_previous_snapshot(&self) -> bool {
         self.purge_previous_snapshot
     }

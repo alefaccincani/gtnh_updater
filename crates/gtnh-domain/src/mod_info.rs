@@ -29,6 +29,7 @@ impl ModSide {
         }
     }
 
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Client => "CLIENT",
@@ -38,6 +39,7 @@ impl ModSide {
         }
     }
 
+    #[must_use]
     pub fn applies_to(self, target: Target) -> bool {
         match self {
             Self::Both | Self::BothJava9 => true,
@@ -100,11 +102,7 @@ impl ModMetadata {
                 reason: "versione vuota o con spazi",
             });
         }
-        let file_name = FileName::parse(&format!("{id}-{version}.jar")).map_err(|_| {
-            ValidationError::ModMetadata {
-                reason: "la versione produce un nome file non valido",
-            }
-        })?;
+        let file_name = FileName::parse(&format!("{id}-{version}.jar"))?;
         Ok(Self {
             id,
             version: version.to_owned(),
@@ -114,25 +112,30 @@ impl ModMetadata {
         })
     }
 
+    #[must_use]
     pub fn id(&self) -> &ModId {
         &self.id
     }
 
+    #[must_use]
     pub fn version(&self) -> &str {
         &self.version
     }
 
+    #[must_use]
     pub fn side(&self) -> ModSide {
         self.side
     }
 
+    #[must_use]
     pub fn source(&self) -> ModSource {
         self.source
     }
 
     /// Nome del JAR atteso nella cartella `mods/` (`Get-ExpectedModFileName`).
-    pub fn expected_file_name(&self) -> FileName {
-        self.file_name.clone()
+    #[must_use]
+    pub fn expected_file_name(&self) -> &FileName {
+        &self.file_name
     }
 }
 

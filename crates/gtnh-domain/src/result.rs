@@ -1,6 +1,7 @@
 //! Esito di un aggiornamento e voce della cronologia (nuova, JSON; D3: nessun import legacy).
 
 use crate::channel::Channel;
+use crate::error::ValidationError;
 use crate::ids::{ProfileName, TxnId};
 use crate::plan::PlanWarning;
 use crate::time::Timestamp;
@@ -25,6 +26,7 @@ pub struct UpdateResult {
 }
 
 impl UpdateResult {
+    #[must_use]
     pub fn new(
         txn_id: TxnId,
         outcome: UpdateOutcome,
@@ -41,20 +43,26 @@ impl UpdateResult {
         }
     }
 
+    #[must_use]
     pub fn txn_id(&self) -> TxnId {
         self.txn_id
     }
 
+    #[must_use]
     pub fn outcome(&self) -> UpdateOutcome {
         self.outcome
     }
 
+    #[must_use]
     pub fn warnings(&self) -> &[PlanWarning] {
         &self.warnings
     }
 }
 
+/// Invarianti in lettura: `channel` è quello della versione di arrivo; `unverified` è coerente
+/// con `warnings` (stessa regola di [`HistoryEntry::from_result`]).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "HistoryEntryRepr", into = "HistoryEntryRepr")]
 pub struct HistoryEntry {
     at: Timestamp,
     profile: ProfileName,
@@ -64,7 +72,67 @@ pub struct HistoryEntry {
     channel: Channel,
     outcome: UpdateOutcome,
     unverified: bool,
+    warnings: Vec<PlanWarning>,
     summary: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HistoryEntryRepr {
+    at: Timestamp,
+    profile: ProfileName,
+    txn_id: TxnId,
+    from: Option<InstalledVersion>,
+    to: InstalledVersion,
+    channel: Channel,
+    outcome: UpdateOutcome,
+    unverified: bool,
+    warnings: Vec<PlanWarning>,
+    summary: String,
+}
+
+impl TryFrom<HistoryEntryRepr> for HistoryEntry {
+    type Error = ValidationError;
+    fn try_from(r: HistoryEntryRepr) -> Result<Self, Self::Error> {
+        if r.channel != r.to.channel() {
+            return Err(ValidationError::HistoryEntry {
+                reason: "canale diverso da quello della versione di arrivo",
+            });
+        }
+        if r.unverified != r.warnings.iter().any(PlanWarning::is_unverified) {
+            return Err(ValidationError::HistoryEntry {
+                reason: "flag unverified incoerente con gli avvisi",
+            });
+        }
+        Ok(Self {
+            at: r.at,
+            profile: r.profile,
+            txn_id: r.txn_id,
+            from: r.from,
+            to: r.to,
+            channel: r.channel,
+            outcome: r.outcome,
+            unverified: r.unverified,
+            warnings: r.warnings,
+            summary: r.summary,
+        })
+    }
+}
+
+impl From<HistoryEntry> for HistoryEntryRepr {
+    fn from(e: HistoryEntry) -> Self {
+        Self {
+            at: e.at,
+            profile: e.profile,
+            txn_id: e.txn_id,
+            from: e.from,
+            to: e.to,
+            channel: e.channel,
+            outcome: e.outcome,
+            unverified: e.unverified,
+            warnings: e.warnings,
+            summary: e.summary,
+        }
+    }
 }
 
 impl HistoryEntry {
@@ -83,19 +151,27 @@ impl HistoryEntry {
             channel: result.to.channel(),
             outcome: result.outcome,
             unverified: result.warnings.iter().any(PlanWarning::is_unverified),
+            warnings: result.warnings.clone(),
             summary,
         }
     }
 
+    #[must_use]
     pub fn channel(&self) -> Channel {
         self.channel
     }
 
+    #[must_use]
     pub fn outcome(&self) -> UpdateOutcome {
         self.outcome
     }
 
+    #[must_use]
     pub fn unverified(&self) -> bool {
         self.unverified
+    }
+
+    pub fn warnings(&self) -> &[PlanWarning] {
+        &self.warnings
     }
 }

@@ -96,6 +96,7 @@ fn txn_root_and_content_root() {
 fn preserve_sets_match_the_original_lists() {
     let srv: Vec<String> = server()
         .preserve_set()
+        .unwrap()
         .iter()
         .map(|p| p.to_string())
         .collect();
@@ -105,6 +106,7 @@ fn preserve_sets_match_the_original_lists() {
 
     let client: Vec<String> = prism()
         .preserve_set()
+        .unwrap()
         .iter()
         .map(|p| p.to_string())
         .collect();
@@ -119,7 +121,19 @@ fn preserve_sets_match_the_original_lists() {
     let atl = Instance::Client(
         ClientInstall::new(abs("atl"), None, Launcher::AtLauncher, PackFlavor::Java8).unwrap(),
     );
-    assert!(atl.preserve_set().iter().any(|p| p.as_str() == "saves"));
+    assert!(
+        atl.preserve_set()
+            .unwrap()
+            .iter()
+            .any(|p| p.as_str() == "saves")
+    );
+}
+
+#[test]
+fn every_preserve_constant_is_a_valid_relative_path() {
+    // Una voce non valida in CLIENT_PRESERVE o SERVER_PRESERVE fa fallire questo test in CI.
+    assert_eq!(server().preserve_set().unwrap().len(), 10);
+    assert_eq!(prism().preserve_set().unwrap().len(), 20);
 }
 
 #[test]
