@@ -1,5 +1,8 @@
-//! Errori di validazione del dominio.
+//! Errori del dominio: [`ValidationError`] per i costruttori dei valori,
+//! [`DomainError`] per le regole tra più valori (piano, journal, transizioni).
 
+use crate::ids::RelPath;
+use crate::plan::ConfirmationKind;
 use thiserror::Error;
 
 /// Motivo per cui una stringa non è un [`crate::ids::RelPath`] valido.
@@ -50,4 +53,19 @@ pub enum ValidationError {
     ModMetadata { reason: &'static str },
     #[error("manifest non valido: {reason}")]
     Manifest { reason: &'static str },
+}
+
+/// Violazione di una regola che coinvolge più valori del dominio.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum DomainError {
+    #[error(transparent)]
+    Validation(#[from] ValidationError),
+    #[error("operazione su `{path}` non protetta dallo snapshot (op {seq:?})")]
+    UnprotectedOp { path: RelPath, seq: Option<u64> },
+    #[error("`{path}` è nella directory riservata del tool")]
+    ReservedPath { path: RelPath },
+    #[error("piano non valido: {reason}")]
+    InvalidPlan { reason: &'static str },
+    #[error("conferme mancanti: {missing:?}")]
+    PlanNotApprovable { missing: Vec<ConfirmationKind> },
 }

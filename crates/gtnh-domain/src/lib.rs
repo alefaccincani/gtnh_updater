@@ -9,8 +9,10 @@ pub mod ids;
 pub mod instance;
 pub mod manifest;
 pub mod mod_info;
+pub mod plan;
 pub mod profile;
+pub mod result;
 pub mod time;
 pub mod version;
 
-pub use error::ValidationError;
+pub use error::{DomainError, ValidationError};
