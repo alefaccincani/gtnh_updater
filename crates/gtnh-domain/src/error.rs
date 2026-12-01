@@ -44,4 +44,10 @@ pub enum ValidationError {
     Instance { reason: &'static str },
     #[error("profilo non valido: {reason}")]
     Profile { reason: &'static str },
+    #[error("valore `side` sconosciuto `{input}`")]
+    ModSide { input: String },
+    #[error("metadati di mod non validi: {reason}")]
+    ModMetadata { reason: &'static str },
+    #[error("manifest non valido: {reason}")]
+    Manifest { reason: &'static str },
 }
