@@ -6,6 +6,8 @@ pub mod channel;
 pub mod error;
 pub mod hash;
 pub mod ids;
+pub mod instance;
+pub mod profile;
 pub mod time;
 pub mod version;
 

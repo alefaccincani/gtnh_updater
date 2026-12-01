@@ -40,4 +40,8 @@ pub enum ValidationError {
     NightlyTag { input: String, reason: &'static str },
     #[error("il canale Release non è un canale nightly")]
     NotNightly,
+    #[error("istanza non valida: {reason}")]
+    Instance { reason: &'static str },
+    #[error("profilo non valido: {reason}")]
+    Profile { reason: &'static str },
 }
