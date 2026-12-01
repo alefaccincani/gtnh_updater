@@ -52,4 +52,4 @@ Ogni errore `retryable` è anche `recoverable`. Il codice lo garantisce: per la 
 
 **URL sicuri.** `SafeUrl` rimuove query string, frammento e credenziali (`utente:password@`). I caratteri di controllo diventano la sequenza `%XX` dei byte UTF-8, così un messaggio non può forgiare righe o sequenze di controllo del terminale. Gli errori HTTP usano `SafeUrl` nei campi `url` (L-11, H-5).
 
-**Motivi tipizzati (decisione dell'utente, #7).** I campi `reason` di `ValidationError` e `DomainError` diventeranno enum dedicati, con `Display` in italiano. In questo ramo i campi sono ancora `&'static str`: il refactor è su un altro branch e non è ancora unito.
+**Motivi tipizzati (decisione dell'utente, #7).** I campi `reason` di `ValidationError` e `DomainError` sono enum dedicati, definiti in `crates/gtnh-domain/src/error/reason.rs`: 16 enum, uno per variante (es. `ModIdReason`, `PlanReason`, `JournalReason`). Il loro `Display` produce lo stesso testo italiano di prima. Il core e i test confrontano la variante, non il testo. Gli enum sono re-esportati da `gtnh_domain` e da `gtnh_core::app`. Resta `&'static str` solo `ValidationError::Hash::algorithm`, che non è un motivo.
