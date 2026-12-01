@@ -70,8 +70,9 @@ Dettagli in `docs/TRANSACTION_MODEL.md`. Punti che il codice deve rispettare:
   `RollingBack` (recuperabile). Lo snapshot è la prima sotto-fase di `Applying`.
 - Togliere dati dall'istanza = spostarli nello snapshot. `Delete` solo in stati terminali: Purge dello snapshot
   precedente dopo `Committed`, Cleanup di `staging/` e `tmp/` propri. Nessun completamento in avanti al recovery.
-- Il journal viene rivalidato a ogni modifica e a ogni lettura: il motore non può scrivere un journal che violi
-  queste regole.
+- Ogni mutatore del journal controlla le regole della parte che modifica, e la lettura riesegue la verifica
+  completa (`validate`): il motore non può scrivere un journal che violi queste regole. I proptest di round-trip
+  verificano che i journal costruiti con i mutatori superino `validate`.
 
 ## Test
 

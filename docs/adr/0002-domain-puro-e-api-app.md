@@ -26,10 +26,16 @@ Il core espone solo `gtnh_core::app`: `Command` in ingresso, `Event` in uscita, 
 
 ## Aggiornamento 2026-12-01 (revisione M2)
 
-Decisione dell'utente (RR#15): i tipi pubblici di `gtnh_core::app` che possono cambiare nel tempo sono marcati `#[non_exhaustive]`.
+Decisione dell'utente (RR#15): `CoreError`, `ErrorKind`, `Command` ed `Event` sono marcati `#[non_exhaustive]`.
+Gli enum d'errore di area sono il contenuto delle varianti di `CoreError`, quindi sono marcati anche loro: altrimenti
+una variante nuova romperebbe comunque i `match` della TUI. Lo stesso vale per `IdentityCheck` e `ProgressPhase`,
+contenuti negli `Event`.
 
 - **Marcati:** `CoreError`, `ErrorKind`, `FsError`, `HttpError`, `IntegrityError`, `TxnError`, `RecoveryError`, `ConfigError`, `PlatformError`, `Command`, `Event`, `IdentityCheck`, `ProgressPhase`.
-- **Non marcati:** `FsOp`, `VersionChoice`, `PlanId`, `OpId`. Sono tipi che la TUI costruisce.
+- **Non marcati:**
+  - `PlanId` e `OpId` sono struct: su una struct `#[non_exhaustive]` impedirebbe alla TUI di costruirle.
+  - `FsOp` e `VersionChoice` sono insiemi chiusi, usati come descrittore e come input: è voluto che una variante
+    nuova rompa la compilazione della TUI.
 - `DomainError` resta esaustivo di proposito. `CoreError::code` lo copre con un `match` esaustivo: una variante nuova di `DomainError` obbliga ad aggiornare la tabella dei codici.
 
 **Conseguenze**
