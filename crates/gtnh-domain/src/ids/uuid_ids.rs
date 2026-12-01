@@ -4,6 +4,14 @@
 use crate::error::ValidationError;
 use uuid::Uuid;
 
+/// Errore per un UUID nil; `input` è la forma con cui il valore è stato fornito.
+fn nil_error(input: &str) -> ValidationError {
+    ValidationError::Uuid {
+        input: input.to_owned(),
+        reason: "UUID nullo",
+    }
+}
+
 macro_rules! uuid_id {
     ($(#[$doc:meta])* $ty:ident) => {
         $(#[$doc])*
@@ -17,23 +25,17 @@ macro_rules! uuid_id {
                     input: input.to_owned(),
                     reason: "formato non riconosciuto",
                 })?;
-                Self::from_uuid(uuid, input)
+                Self::from_uuid(uuid).ok_or_else(|| nil_error(input))
             }
 
-            /// Da 16 byte casuali generati dal core.
+            /// Da 16 byte casuali generati dal core. La stringa dell'UUID serve solo per l'errore.
             pub fn from_bytes(bytes: [u8; 16]) -> Result<Self, ValidationError> {
                 let uuid = Uuid::from_bytes(bytes);
-                Self::from_uuid(uuid, &uuid.to_string())
+                Self::from_uuid(uuid).ok_or_else(|| nil_error(&uuid.to_string()))
             }
 
-            fn from_uuid(uuid: Uuid, input: &str) -> Result<Self, ValidationError> {
-                if uuid.is_nil() {
-                    return Err(ValidationError::Uuid {
-                        input: input.to_owned(),
-                        reason: "UUID nullo",
-                    });
-                }
-                Ok(Self(uuid))
+            fn from_uuid(uuid: Uuid) -> Option<Self> {
+                (!uuid.is_nil()).then_some(Self(uuid))
             }
         }
 

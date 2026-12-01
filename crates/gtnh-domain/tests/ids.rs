@@ -170,3 +170,141 @@ fn profile_name_rules() {
         );
     }
 }
+
+fn file_issue(input: &str) -> RelPathIssue {
+    match FileName::parse(input) {
+        Err(ValidationError::FileName { issue, .. }) => issue,
+        other => panic!("atteso errore per `{input}`, ottenuto {other:?}"),
+    }
+}
+
+#[test]
+fn rel_path_rejects_all_windows_device_names() {
+    for bad in [
+        "COM0",
+        "com0.txt",
+        "COM¹",
+        "COM²",
+        "COM³",
+        "com³.log",
+        "LPT¹",
+        "LPT²",
+        "LPT³",
+        "lpt².txt",
+        "CONIN$",
+        "conin$",
+        "CONIN$.txt",
+        "CONOUT$",
+        "conout$.log",
+        "conin$.txt",
+        "CON .txt",
+        "NUL .jar",
+        "nul .jar",
+        "COM1 .txt",
+    ] {
+        assert_eq!(rel_issue(bad), RelPathIssue::ReservedName, "{bad:?}");
+    }
+}
+
+#[test]
+fn rel_path_keeps_rejecting_previously_reserved_names() {
+    assert_eq!(rel_issue("CON.txt"), RelPathIssue::ReservedName);
+    assert_eq!(rel_issue("con"), RelPathIssue::ReservedName);
+    assert_eq!(rel_issue("COM1 "), RelPathIssue::TrailingDotOrSpace);
+    assert_eq!(rel_issue("x."), RelPathIssue::TrailingDotOrSpace);
+}
+
+#[test]
+fn rel_path_accepts_lpt0_which_microsoft_does_not_reserve() {
+    assert!(RelPath::parse("LPT0").is_ok());
+    assert!(RelPath::parse("lpt0.log").is_ok());
+}
+
+#[test]
+fn rel_path_rejects_8_3_short_names_with_tilde_digits() {
+    for bad in [
+        "GTNH-U~1",
+        "gtnh-u~1",
+        "GT1F2A~1",
+        "ABC~12.TXT",
+        "a~1.jar",
+        "a~1",
+        "ABC~12",
+        "GTNH-U~1.jar",
+    ] {
+        assert_eq!(rel_issue(bad), RelPathIssue::ShortName, "{bad:?}");
+    }
+    assert_eq!(
+        rel_issue("GTNH-U~1/txn/x"),
+        RelPathIssue::ShortName,
+        "il segmento 8.3 è rifiutato anche se non è l'ultimo"
+    );
+}
+
+#[test]
+fn rel_path_accepts_names_that_are_not_8_3_short_names() {
+    for ok in [
+        "abc~x",
+        "a~",
+        "~",
+        "a~1x",
+        "file~1~name.jar",
+        "123456789~1",
+        "GTNH-UPDATER~1.jar",
+        "a~12~",
+        "a~1.toolong",
+    ] {
+        assert!(RelPath::parse(ok).is_ok(), "{ok:?} non è 8.3");
+    }
+}
+
+#[test]
+fn rel_path_segment_length_limit_is_255_bytes() {
+    let at_limit = "a".repeat(255);
+    let over_limit = "a".repeat(256);
+    assert!(RelPath::parse(&at_limit).is_ok());
+    assert_eq!(rel_issue(&over_limit), RelPathIssue::TooLong);
+}
+
+#[test]
+fn rel_path_length_limit_counts_utf8_bytes_not_chars() {
+    let accepted = "é".repeat(127);
+    let rejected = "é".repeat(128);
+    assert_eq!(accepted.len(), 254);
+    assert!(RelPath::parse(&accepted).is_ok());
+    assert_eq!(rel_issue(&rejected), RelPathIssue::TooLong);
+}
+
+#[test]
+fn rel_path_total_length_limit_is_4096_bytes() {
+    let segment = "a".repeat(240);
+    let accepted = vec![segment.clone(); 17].join("/");
+    assert_eq!(accepted.len(), 4096);
+    assert!(RelPath::parse(&accepted).is_ok());
+
+    let rejected = format!("{accepted}/b");
+    assert_eq!(rejected.len(), 4098);
+    assert_eq!(rel_issue(&rejected), RelPathIssue::TooLong);
+
+    let one_over = vec![segment.clone(); 16]
+        .into_iter()
+        .chain(["a".repeat(241)])
+        .collect::<Vec<_>>()
+        .join("/");
+    assert_eq!(one_over.len(), 4097);
+    assert_eq!(rel_issue(&one_over), RelPathIssue::TooLong);
+}
+
+#[test]
+fn file_name_rejects_short_names_and_reserved_tool_dir() {
+    assert_eq!(file_issue("GTNH-U~1"), RelPathIssue::ShortName);
+    assert_eq!(file_issue(".gtnh-updater"), RelPathIssue::ReservedName);
+    assert_eq!(file_issue(".GTNH-Updater"), RelPathIssue::ReservedName);
+    assert!(FileName::parse(".gtnh-updater-old").is_ok());
+}
+
+#[test]
+fn file_name_segment_length_limit_is_255_bytes() {
+    assert!(FileName::parse(&"a".repeat(255)).is_ok());
+    assert_eq!(file_issue(&"a".repeat(256)), RelPathIssue::TooLong);
+}

@@ -16,6 +16,10 @@ pub enum RelPathIssue {
     InvalidChar,
     ReservedName,
     TrailingDotOrSpace,
+    /// Segmento in forma 8.3 con tilde (es. `GTNH-U~1`), risolvibile da Windows come nome corto.
+    ShortName,
+    /// Segmento oltre 255 byte UTF-8 o percorso oltre 4096 byte UTF-8.
+    TooLong,
 }
 
 /// Errore prodotto da un costruttore validante del dominio.
