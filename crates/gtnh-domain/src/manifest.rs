@@ -50,22 +50,27 @@ impl ModManifest {
         })
     }
 
+    #[must_use]
     pub fn channel(&self) -> NightlyChannel {
         self.channel
     }
 
+    #[must_use]
     pub fn config_tag(&self) -> &NightlyTag {
         &self.config_tag
     }
 
+    #[must_use]
     pub fn last_updated(&self) -> Option<Timestamp> {
         self.last_updated
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.mods.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.mods.is_empty()
     }
@@ -107,19 +112,23 @@ pub struct ModDiff {
 }
 
 impl ModDiff {
+    #[must_use]
     pub fn to_download(&self) -> &[ModMetadata] {
         &self.to_download
     }
 
+    #[must_use]
     pub fn unchanged(&self) -> &[FileName] {
         &self.unchanged
     }
 
     /// File installati non attesi dal manifest e non custom: vanno spostati nello snapshot.
+    #[must_use]
     pub fn to_remove(&self) -> &[FileName] {
         &self.to_remove
     }
 
+    #[must_use]
     pub fn custom_kept(&self) -> &[FileName] {
         &self.custom_kept
     }
@@ -132,7 +141,7 @@ pub fn diff(
     installed: &BTreeSet<FileName>,
     custom: &BTreeSet<FileName>,
 ) -> ModDiff {
-    let expected: BTreeSet<FileName> = manifest
+    let expected: BTreeSet<&FileName> = manifest
         .for_target(target)
         .map(ModMetadata::expected_file_name)
         .collect();
@@ -140,17 +149,18 @@ pub fn diff(
         .for_target(target)
         .filter(|m| {
             let file = m.expected_file_name();
-            !installed.contains(&file) && !custom.contains(&file)
+            !installed.contains(file) && !custom.contains(file)
         })
         .cloned()
         .collect();
-    let (custom_kept, others): (Vec<FileName>, Vec<FileName>) =
-        installed.iter().cloned().partition(|f| custom.contains(f));
-    let (unchanged, to_remove) = others.into_iter().partition(|f| expected.contains(f));
+    let (custom_kept, others): (Vec<&FileName>, Vec<&FileName>) =
+        installed.iter().partition(|f| custom.contains(*f));
+    let (unchanged, to_remove): (Vec<&FileName>, Vec<&FileName>) =
+        others.into_iter().partition(|f| expected.contains(*f));
     ModDiff {
         to_download,
-        unchanged,
-        to_remove,
-        custom_kept,
+        unchanged: unchanged.into_iter().cloned().collect(),
+        to_remove: to_remove.into_iter().cloned().collect(),
+        custom_kept: custom_kept.into_iter().cloned().collect(),
     }
 }

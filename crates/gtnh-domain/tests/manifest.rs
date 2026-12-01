@@ -57,13 +57,13 @@ fn mod_side_targets() {
 fn expected_file_name_follows_maven_layout() {
     assert_eq!(
         meta("GT5-Unofficial", "5.09.51.123", ModSide::Both).expected_file_name(),
-        jar("GT5-Unofficial-5.09.51.123.jar")
+        &jar("GT5-Unofficial-5.09.51.123.jar")
     );
 }
 
 #[test]
-fn metadata_rejects_versions_that_break_the_file_name() {
-    for bad in ["", "1.0/../x", "1.0 ", "a:b"] {
+fn metadata_rejects_versions_that_are_empty_or_contain_spaces() {
+    for bad in ["", "1.0 "] {
         let r = ModMetadata::new(
             ModId::parse("X").unwrap(),
             bad,
@@ -73,6 +73,26 @@ fn metadata_rejects_versions_that_break_the_file_name() {
         assert!(
             matches!(r, Err(ValidationError::ModMetadata { .. })),
             "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn metadata_keeps_the_file_name_error_when_the_version_breaks_the_file_name() {
+    for bad in ["1.0/../x", "a:b"] {
+        let r = ModMetadata::new(
+            ModId::parse("X").unwrap(),
+            bad,
+            ModSide::Both,
+            ModSource::External,
+        );
+        let expected_input = format!("X-{bad}.jar");
+        assert!(
+            matches!(
+                &r,
+                Err(ValidationError::FileName { input, .. }) if *input == expected_input
+            ),
+            "{bad:?}: {r:?}"
         );
     }
 }

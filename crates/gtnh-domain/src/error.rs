@@ -56,6 +56,8 @@ pub enum ValidationError {
     ModSide { input: String },
     #[error("metadati di mod non validi: {reason}")]
     ModMetadata { reason: &'static str },
+    #[error("voce di cronologia non valida: {reason}")]
+    HistoryEntry { reason: &'static str },
     #[error("manifest non valido: {reason}")]
     Manifest { reason: &'static str },
     #[error("record di errore non valido: {reason}")]

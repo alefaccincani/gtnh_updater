@@ -79,6 +79,7 @@ impl ClientInstall {
         })
     }
 
+    #[must_use]
     pub fn launcher(&self) -> Launcher {
         self.launcher
     }
@@ -127,6 +128,7 @@ impl ServerInstall {
         Ok(Self { root, host, flavor })
     }
 
+    #[must_use]
     pub fn host(&self) -> ServerHost {
         self.host
     }
@@ -206,6 +208,7 @@ const CLIENT_PRESERVE: &[&str] = &[
 
 impl Instance {
     /// Radice protetta dalla transazione: contiene `.gtnh-updater/`.
+    #[must_use]
     pub fn txn_root(&self) -> &Path {
         match self {
             Self::Client(c) => &c.instance_root,
@@ -214,6 +217,7 @@ impl Instance {
     }
 
     /// Cartella del gioco relativa a [`Self::txn_root`], se diversa dalla radice.
+    #[must_use]
     pub fn content_root_rel(&self) -> Option<&RelPath> {
         match self {
             Self::Client(c) => c.game_dir.as_ref(),
@@ -221,6 +225,7 @@ impl Instance {
         }
     }
 
+    #[must_use]
     pub fn flavor(&self) -> PackFlavor {
         match self {
             Self::Client(c) => c.flavor,
@@ -228,6 +233,7 @@ impl Instance {
         }
     }
 
+    #[must_use]
     pub fn target(&self) -> Target {
         match self {
             Self::Client(_) => Target::Client,
@@ -235,19 +241,20 @@ impl Instance {
         }
     }
 
-    /// Percorsi da preservare, relativi a [`Self::txn_root`].
-    pub fn preserve_set(&self) -> Vec<RelPath> {
+    /// Percorsi da preservare, relativi a [`Self::txn_root`]. Una voce non valida nelle costanti
+    /// è un errore esplicito, non una voce scartata in silenzio.
+    pub fn preserve_set(&self) -> Result<Vec<RelPath>, ValidationError> {
         let list = match self.target() {
             Target::Client => CLIENT_PRESERVE,
             Target::Server => SERVER_PRESERVE,
         };
-        // Le costanti sono percorsi validi: il test sui conteggi (10 server, 20 client)
-        // fallisce se una voce venisse scartata qui.
         list.iter()
-            .filter_map(|p| RelPath::parse(p).ok())
-            .map(|p| match self.content_root_rel() {
-                Some(root) => root.join(&p),
-                None => p,
+            .map(|p| RelPath::parse(p))
+            .map(|p| {
+                p.map(|p| match self.content_root_rel() {
+                    Some(root) => root.join(&p),
+                    None => p,
+                })
             })
             .collect()
     }

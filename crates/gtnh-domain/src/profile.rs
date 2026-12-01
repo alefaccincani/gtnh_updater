@@ -34,6 +34,7 @@ const OVERLAP: ValidationError = ValidationError::Profile {
 };
 
 impl Profile {
+    #[must_use]
     pub fn new(name: ProfileName, instance: Instance, channel: Channel) -> Self {
         Self {
             name,
@@ -45,34 +46,42 @@ impl Profile {
         }
     }
 
+    #[must_use]
     pub fn name(&self) -> &ProfileName {
         &self.name
     }
 
+    #[must_use]
     pub fn instance(&self) -> &Instance {
         &self.instance
     }
 
+    #[must_use]
     pub fn channel(&self) -> Channel {
         self.channel
     }
 
+    #[must_use]
     pub fn custom_mods(&self) -> &BTreeSet<FileName> {
         &self.custom_mods
     }
 
+    #[must_use]
     pub fn override_mods(&self) -> &BTreeSet<FileName> {
         &self.override_mods
     }
 
+    #[must_use]
     pub fn installed(&self) -> Option<&InstalledVersion> {
         self.installed.as_ref()
     }
 
+    #[must_use]
     pub fn with_channel(self, channel: Channel) -> Self {
         Self { channel, ..self }
     }
 
+    #[must_use]
     pub fn with_installed(self, installed: InstalledVersion) -> Self {
         Self {
             installed: Some(installed),
