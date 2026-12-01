@@ -29,24 +29,80 @@ pub enum TxnEvent {
     /// Errore, annullamento o crash rilevato al recovery.
     Abort,
     RollbackDone,
+    /// Errore durante il rollback: la transazione resta in `RollingBack`.
     RollbackError,
 }
 
+/// Tutti gli eventi, per la verifica delle cronologie. Un evento nuovo va aggiunto qui:
+/// la tabella di `transition` lo obbliga già a essere gestito in ogni stato.
+pub(crate) const TXN_EVENTS: [TxnEvent; 7] = [
+    TxnEvent::BeginPrepare,
+    TxnEvent::PrepareDone,
+    TxnEvent::BeginApply,
+    TxnEvent::Commit,
+    TxnEvent::Abort,
+    TxnEvent::RollbackDone,
+    TxnEvent::RollbackError,
+];
+
 impl TxnState {
+    /// Tabella delle transizioni, letta per stato di partenza. Ogni coppia (stato, evento)
+    /// è esplicita: una variante nuova non compila finché non è gestita.
     pub fn transition(self, event: TxnEvent) -> Result<TxnState, DomainError> {
         use TxnEvent as E;
         use TxnState as S;
-        match (self, event) {
-            (S::Created, E::BeginPrepare) => Ok(S::Preparing),
-            (S::Preparing, E::PrepareDone) => Ok(S::Prepared),
-            (S::Prepared, E::BeginApply) => Ok(S::Applying),
-            (S::Applying, E::Commit) => Ok(S::Committed),
-            (S::Created | S::Preparing | S::Prepared, E::Abort) => Ok(S::Failed),
-            (S::Applying, E::Abort) => Ok(S::RollingBack),
-            (S::RollingBack, E::RollbackDone) => Ok(S::RolledBack),
-            (S::RollingBack, E::RollbackError) => Ok(S::RollingBack),
-            (from, event) => Err(DomainError::InvalidTransition { from, event }),
+        let invalid = || DomainError::InvalidTransition { from: self, event };
+        match self {
+            S::Created => match event {
+                E::BeginPrepare => Ok(S::Preparing),
+                E::Abort => Ok(S::Failed),
+                E::PrepareDone | E::BeginApply | E::Commit | E::RollbackDone | E::RollbackError => {
+                    Err(invalid())
+                }
+            },
+            S::Preparing => match event {
+                E::PrepareDone => Ok(S::Prepared),
+                E::Abort => Ok(S::Failed),
+                E::BeginPrepare
+                | E::BeginApply
+                | E::Commit
+                | E::RollbackDone
+                | E::RollbackError => Err(invalid()),
+            },
+            S::Prepared => match event {
+                E::BeginApply => Ok(S::Applying),
+                E::Abort => Ok(S::Failed),
+                E::BeginPrepare
+                | E::PrepareDone
+                | E::Commit
+                | E::RollbackDone
+                | E::RollbackError => Err(invalid()),
+            },
+            S::Applying => match event {
+                E::Commit => Ok(S::Committed),
+                E::Abort => Ok(S::RollingBack),
+                E::BeginPrepare
+                | E::PrepareDone
+                | E::BeginApply
+                | E::RollbackDone
+                | E::RollbackError => Err(invalid()),
+            },
+            S::RollingBack => match event {
+                E::RollbackDone => Ok(S::RolledBack),
+                E::RollbackError => Ok(S::RollingBack),
+                E::BeginPrepare | E::PrepareDone | E::BeginApply | E::Commit | E::Abort => {
+                    Err(invalid())
+                }
+            },
+            S::Committed | S::RolledBack | S::Failed => Err(invalid()),
         }
+    }
+
+    /// Vero se esiste un evento che porta da `self` a `next` in un solo passo.
+    pub(crate) fn leads_to(self, next: TxnState) -> bool {
+        TXN_EVENTS
+            .iter()
+            .any(|event| self.transition(*event).is_ok_and(|reached| reached == next))
     }
 
     pub fn is_terminal(self) -> bool {

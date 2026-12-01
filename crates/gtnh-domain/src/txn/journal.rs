@@ -5,10 +5,12 @@
 //! - lo snapshot sposta contenuto dell'istanza nella propria `snapshot/`, l'apply porta
 //!   contenuto dalla propria `staging/` all'istanza;
 //! - un'operazione di apply su un percorso esistente è coperta da uno snapshot precedente,
-//!   e può essere `Done` solo se quello snapshot è `Done`;
+//!   e può essere `Done` solo se almeno uno snapshot coprente è `Done`;
 //! - `Delete` solo in uno stato terminale: Purge dello snapshot precedente dopo `Committed`
-//!   (M2-D), Cleanup di `staging/` e `tmp/` (P-D1);
-//! - nessun percorso dell'istanza sotto `.gtnh-updater` (M2-A).
+//!   con conferma (M2-D, U5), Cleanup di `staging/` e `tmp/` (P-D1);
+//! - `.gtnh-updater` è riservato come primo segmento alla radice dell'istanza (M2-A): nessun
+//!   percorso dell'istanza può iniziare con quel segmento;
+//! - la cronologia degli stati segue la macchina a stati, con istanti non decrescenti.
 
 use super::{
     JournalOp, JournalOpKind, Observed, OpStatus, Phase, PreState, TxnErrorRecord, TxnEvent,
@@ -22,6 +24,7 @@ use crate::time::Timestamp;
 use std::path::PathBuf;
 
 const SCHEMA_VERSION: u32 = 1;
+const FIRST_SEQ: u64 = 1;
 
 /// `.gtnh-updater/txn/<id>`: directory di lavoro della transazione, dentro la radice (M2-A).
 pub fn txn_dir(id: TxnId) -> RelPath {
@@ -92,12 +95,29 @@ pub enum TxnKind {
     Revert,
 }
 
+/// Ingresso nella cronologia degli stati. Transizioni e istanti sono verificati da
+/// `Journal::transition` e `Journal::validate`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StateChange {
-    pub state: TxnState,
-    pub at: Timestamp,
+    state: TxnState,
+    at: Timestamp,
 }
 
+impl StateChange {
+    pub(crate) fn new(state: TxnState, at: Timestamp) -> Self {
+        Self { state, at }
+    }
+
+    pub fn state(&self) -> TxnState {
+        self.state
+    }
+
+    pub fn at(&self) -> Timestamp {
+        self.at
+    }
+}
+
+/// Journal validato: ogni costruzione e ogni deserializzazione passano da `validate`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "JournalRepr", into = "JournalRepr")]
 pub struct Journal {
@@ -138,6 +158,61 @@ fn invalid(reason: &'static str, seq: Option<u64>) -> DomainError {
     DomainError::InvalidJournal { reason, seq }
 }
 
+fn check_previous_snapshot(
+    txn_id: TxnId,
+    previous: Option<PreviousSnapshot>,
+) -> Result<(), DomainError> {
+    match previous {
+        Some(p) if p.txn_id() == txn_id => Err(invalid(
+            "snapshot precedente della stessa transazione",
+            None,
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Un'operazione che sovrascrive un percorso esistente (apply su destinazione occupata).
+fn overwrites(phase: Phase, pre: PreState) -> bool {
+    phase == Phase::Apply && pre.to() != Observed::Absent
+}
+
+/// Lo snapshot può coprire un percorso: non annullato, e completato se `must_be_done`.
+fn is_usable_snapshot(op: &JournalOp, must_be_done: bool) -> bool {
+    match (must_be_done, op.status()) {
+        (true, OpStatus::Done) | (false, OpStatus::Intent | OpStatus::Done) => true,
+        (true, OpStatus::Intent | OpStatus::Undone) | (false, OpStatus::Undone) => false,
+    }
+}
+
+fn ensure_not_reserved(path: &RelPath) -> Result<(), DomainError> {
+    if path.is_reserved() {
+        Err(DomainError::ReservedPath { path: path.clone() })
+    } else {
+        Ok(())
+    }
+}
+
+fn not_allowed(seq: u64) -> DomainError {
+    invalid("operazione non ammessa in questa fase", Some(seq))
+}
+
+/// Il numero di sequenza atteso alla posizione `index` (0-based), se rappresentabile.
+fn expected_seq(index: usize) -> Option<u64> {
+    u64::try_from(index).ok()?.checked_add(FIRST_SEQ)
+}
+
+/// Un passo della cronologia: lo stato successivo deve essere raggiungibile con un evento,
+/// e l'istante non può tornare indietro.
+fn check_history_step(prev: &StateChange, next: &StateChange) -> Result<(), DomainError> {
+    if next.at() < prev.at() {
+        return Err(invalid("timestamp decrescente", None));
+    }
+    if !prev.state().leads_to(next.state()) {
+        return Err(invalid("passaggio di stato non ammesso", None));
+    }
+    Ok(())
+}
+
 impl Journal {
     pub fn new(
         txn_id: TxnId,
@@ -147,8 +222,9 @@ impl Journal {
         kind: TxnKind,
         plan_digest: Sha256,
         previous_snapshot: Option<PreviousSnapshot>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, DomainError> {
+        check_previous_snapshot(txn_id, previous_snapshot)?;
+        Ok(Self {
             schema_version: SCHEMA_VERSION,
             txn_id,
             tool_version,
@@ -157,15 +233,12 @@ impl Journal {
             kind,
             plan_digest,
             state: TxnState::Created,
-            state_history: vec![StateChange {
-                state: TxnState::Created,
-                at: created_at,
-            }],
+            state_history: vec![StateChange::new(TxnState::Created, created_at)],
             ops: Vec::new(),
             errors: Vec::new(),
             previous_snapshot,
             baseline: None,
-        }
+        })
     }
 
     pub fn txn_id(&self) -> TxnId {
@@ -215,6 +288,7 @@ impl Journal {
     /// Applica un evento della macchina a stati con i vincoli sulle operazioni.
     pub fn transition(self, event: TxnEvent, at: Timestamp) -> Result<Self, DomainError> {
         let next = self.state.transition(event)?;
+        self.check_not_before_last(at)?;
         let instance_ops = || self.ops.iter().filter(|o| o.phase().touches_instance());
         if next == TxnState::Committed && instance_ops().any(|o| o.status() != OpStatus::Done) {
             return Err(invalid("commit con operazioni non completate", None));
@@ -225,8 +299,8 @@ impl Journal {
                 None,
             ));
         }
-        let mut state_history = self.state_history.clone();
-        state_history.push(StateChange { state: next, at });
+        let mut state_history = self.state_history;
+        state_history.push(StateChange::new(next, at));
         Ok(Self {
             state: next,
             state_history,
@@ -241,40 +315,42 @@ impl Journal {
         op: JournalOpKind,
         pre: PreState,
     ) -> Result<(Self, u64), DomainError> {
-        let seq = self.next_seq();
+        let seq = self.next_seq()?;
         self.check_phase_allowed(phase, seq)?;
         self.check_op_shape(phase, &op, seq)?;
-        if phase == Phase::Apply && pre.to() != Observed::Absent {
-            self.covering_snapshot(op.destination())
-                .ok_or_else(|| DomainError::UnprotectedOp {
-                    path: op.destination().clone(),
-                    seq: Some(seq),
-                })?;
+        if overwrites(phase, pre) {
+            self.ensure_covered(op.destination(), Some(seq), false)?;
         }
-        let mut ops = self.ops.clone();
+        let mut ops = self.ops;
         ops.push(JournalOp::new(seq, phase, op, pre));
         Ok((Self { ops, ..self }, seq))
     }
 
     /// Aggiorna lo stato di un'operazione. `Undone` è definitivo.
     pub fn mark(self, seq: u64, status: OpStatus) -> Result<Self, DomainError> {
-        let index = self
+        let (index, current) = self
             .ops
             .iter()
-            .position(|o| o.seq() == seq)
+            .enumerate()
+            .find(|(_, o)| o.seq() == seq)
             .ok_or_else(|| invalid("operazione inesistente", Some(seq)))?;
-        let op = &self.ops[index];
-        self.check_status_change(op, status)?;
-        let mut ops = self.ops.clone();
-        ops[index] = op.clone().with_status(status);
+        self.check_status_change(current, status)?;
+        let updated = current.clone().with_status(status);
+        let mut ops = self.ops;
+        let slot = ops
+            .get_mut(index)
+            .ok_or_else(|| invalid("operazione inesistente", Some(seq)))?;
+        *slot = updated;
         Ok(Self { ops, ..self })
     }
 
-    /// Gli errori sono append-only (M2-D).
-    pub fn record_error(self, error: TxnErrorRecord) -> Self {
-        let mut errors = self.errors.clone();
+    /// Gli errori sono append-only (M2-D): l'errore deve riferirsi a un'operazione presente
+    /// e a uno stato già attraversato.
+    pub fn record_error(self, error: TxnErrorRecord) -> Result<Self, DomainError> {
+        self.check_error_record(&error)?;
+        let mut errors = self.errors;
         errors.push(error);
-        Self { errors, ..self }
+        Ok(Self { errors, ..self })
     }
 
     pub fn with_previous_snapshot_status(
@@ -310,8 +386,14 @@ impl Journal {
         })
     }
 
-    fn next_seq(&self) -> u64 {
-        self.ops.last().map_or(1, |o| o.seq() + 1)
+    fn next_seq(&self) -> Result<u64, DomainError> {
+        match self.ops.last() {
+            None => Ok(FIRST_SEQ),
+            Some(last) => last
+                .seq()
+                .checked_add(1)
+                .ok_or_else(|| invalid("numero di sequenza esaurito", Some(last.seq()))),
+        }
     }
 
     fn own(&self, name: &str) -> RelPath {
@@ -320,6 +402,13 @@ impl Journal {
 
     fn is_own(&self, path: &RelPath, name: &str) -> bool {
         path.is_same_or_under(&self.own(name), PathCase::Sensitive)
+    }
+
+    fn check_not_before_last(&self, at: Timestamp) -> Result<(), DomainError> {
+        if self.state_history.last().is_some_and(|last| at < last.at()) {
+            return Err(invalid("timestamp decrescente", None));
+        }
+        Ok(())
     }
 
     fn check_phase_allowed(&self, phase: Phase, seq: u64) -> Result<(), DomainError> {
@@ -347,38 +436,52 @@ impl Journal {
         op: &JournalOpKind,
         seq: u64,
     ) -> Result<(), DomainError> {
-        let reserved = |path: &RelPath| -> Result<(), DomainError> {
-            if path.is_reserved() {
-                Err(DomainError::ReservedPath { path: path.clone() })
-            } else {
-                Ok(())
-            }
-        };
-        match (phase, op) {
-            (Phase::Snapshot, JournalOpKind::Move { from, to })
-            | (Phase::Snapshot, JournalOpKind::CopyThenDelete { from, to, .. }) => {
-                reserved(from)?;
-                if !self.is_own(to, "snapshot") {
-                    return Err(invalid(
+        match phase {
+            Phase::Snapshot => self.check_snapshot_shape(op, seq),
+            Phase::Apply => self.check_apply_shape(op, seq),
+            Phase::Purge => self.check_purge_shape(op, seq),
+            Phase::Cleanup => self.check_cleanup_shape(op, seq),
+        }
+    }
+
+    fn check_snapshot_shape(&self, op: &JournalOpKind, seq: u64) -> Result<(), DomainError> {
+        match op {
+            JournalOpKind::Move { from, to } | JournalOpKind::CopyThenDelete { from, to, .. } => {
+                ensure_not_reserved(from)?;
+                if self.is_own(to, "snapshot") {
+                    Ok(())
+                } else {
+                    Err(invalid(
                         "lo snapshot deve finire nella propria snapshot/",
                         Some(seq),
-                    ));
+                    ))
                 }
-                Ok(())
             }
-            (Phase::Apply, JournalOpKind::Move { from, to })
-            | (Phase::Apply, JournalOpKind::CopyThenDelete { from, to, .. }) => {
-                reserved(to)?;
-                if !self.is_own(from, "staging") {
-                    return Err(invalid(
+            JournalOpKind::Write { .. } | JournalOpKind::Delete { .. } => Err(not_allowed(seq)),
+        }
+    }
+
+    fn check_apply_shape(&self, op: &JournalOpKind, seq: u64) -> Result<(), DomainError> {
+        match op {
+            JournalOpKind::Move { from, to } | JournalOpKind::CopyThenDelete { from, to, .. } => {
+                ensure_not_reserved(to)?;
+                if self.is_own(from, "staging") {
+                    Ok(())
+                } else {
+                    Err(invalid(
                         "l'apply deve partire dalla propria staging/",
                         Some(seq),
-                    ));
+                    ))
                 }
-                Ok(())
             }
-            (Phase::Apply, JournalOpKind::Write { path, .. }) => reserved(path),
-            (Phase::Purge, JournalOpKind::Delete { path }) => {
+            JournalOpKind::Write { path, .. } => ensure_not_reserved(path),
+            JournalOpKind::Delete { .. } => Err(not_allowed(seq)),
+        }
+    }
+
+    fn check_purge_shape(&self, op: &JournalOpKind, seq: u64) -> Result<(), DomainError> {
+        match op {
+            JournalOpKind::Delete { path } => {
                 let previous = self
                     .previous_snapshot
                     .map(|p| txn_dir(p.txn_id()))
@@ -392,7 +495,15 @@ impl Journal {
                     ))
                 }
             }
-            (Phase::Cleanup, JournalOpKind::Delete { path }) => {
+            JournalOpKind::Move { .. }
+            | JournalOpKind::CopyThenDelete { .. }
+            | JournalOpKind::Write { .. } => Err(not_allowed(seq)),
+        }
+    }
+
+    fn check_cleanup_shape(&self, op: &JournalOpKind, seq: u64) -> Result<(), DomainError> {
+        match op {
+            JournalOpKind::Delete { path } => {
                 if self.is_own(path, "staging") || self.is_own(path, "tmp") {
                     Ok(())
                 } else {
@@ -402,19 +513,36 @@ impl Journal {
                     ))
                 }
             }
-            _ => Err(invalid("operazione non ammessa in questa fase", Some(seq))),
+            JournalOpKind::Move { .. }
+            | JournalOpKind::CopyThenDelete { .. }
+            | JournalOpKind::Write { .. } => Err(not_allowed(seq)),
         }
     }
 
-    /// Prima operazione di snapshot, non annullata, che copre `path` (case-insensitive).
-    fn covering_snapshot(&self, path: &RelPath) -> Option<&JournalOp> {
-        self.ops.iter().find(|o| {
+    /// Un percorso sovrascritto dall'apply è coperto se almeno uno snapshot coprente lo è.
+    /// Con `must_be_done` lo snapshot deve essere completato; altrimenti basta che non sia
+    /// annullato (registrazione dell'intent).
+    fn ensure_covered(
+        &self,
+        path: &RelPath,
+        seq: Option<u64>,
+        must_be_done: bool,
+    ) -> Result<(), DomainError> {
+        let covered = self.ops.iter().any(|o| {
             o.phase() == Phase::Snapshot
-                && o.status() != OpStatus::Undone
+                && is_usable_snapshot(o, must_be_done)
                 && o.op()
                     .source()
                     .is_some_and(|src| path.is_same_or_under(src, PathCase::Insensitive))
-        })
+        });
+        if covered {
+            Ok(())
+        } else {
+            Err(DomainError::UnprotectedOp {
+                path: path.clone(),
+                seq,
+            })
+        }
     }
 
     fn check_status_change(&self, op: &JournalOp, status: OpStatus) -> Result<(), DomainError> {
@@ -441,19 +569,8 @@ impl Journal {
         {
             return Err(invalid("operazione sull'istanza fuori da Applying", seq));
         }
-        if status == OpStatus::Done
-            && op.phase() == Phase::Apply
-            && op.pre().to() != Observed::Absent
-        {
-            let covered = self
-                .covering_snapshot(op.op().destination())
-                .is_some_and(|s| s.status() == OpStatus::Done);
-            if !covered {
-                return Err(DomainError::UnprotectedOp {
-                    path: op.op().destination().clone(),
-                    seq,
-                });
-            }
+        if status == OpStatus::Done && overwrites(op.phase(), op.pre()) {
+            self.ensure_covered(op.op().destination(), seq, true)?;
         }
         Ok(())
     }
@@ -469,19 +586,71 @@ impl Journal {
         }
     }
 
+    /// Un errore può riferirsi solo a un'operazione presente e a uno stato già attraversato.
+    fn check_error_record(&self, record: &TxnErrorRecord) -> Result<(), DomainError> {
+        let missing_op = record
+            .op_seq()
+            .filter(|seq| !self.ops.iter().any(|o| o.seq() == *seq));
+        if let Some(seq) = missing_op {
+            return Err(invalid("errore su operazione inesistente", Some(seq)));
+        }
+        if !self
+            .state_history
+            .iter()
+            .any(|c| c.state() == record.state())
+        {
+            return Err(invalid(
+                "errore in uno stato mai attraversato",
+                record.op_seq(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Verifica completa, usata dopo la deserializzazione.
     fn validate(&self) -> Result<(), DomainError> {
         if self.schema_version != SCHEMA_VERSION {
             return Err(invalid("schema_version non supportata", None));
         }
-        let history_ok = self.state_history.first().map(|c| c.state) == Some(TxnState::Created)
-            && self.state_history.last().map(|c| c.state) == Some(self.state);
-        if !history_ok {
+        self.check_history()?;
+        self.check_ops()?;
+        if let Some(path) = &self.baseline {
+            self.check_baseline(path)?;
+        }
+        check_previous_snapshot(self.txn_id, self.previous_snapshot)?;
+        for record in &self.errors {
+            self.check_error_record(record)?;
+        }
+        Ok(())
+    }
+
+    /// Cronologia: parte da `Created`, finisce nello stato attuale, ogni passo è una transizione
+    /// della macchina a stati e gli istanti non decrescono né precedono la creazione.
+    fn check_history(&self) -> Result<(), DomainError> {
+        let first = self
+            .state_history
+            .first()
+            .ok_or_else(|| invalid("cronologia degli stati vuota", None))?;
+        if first.state() != TxnState::Created {
+            return Err(invalid("la cronologia deve iniziare da Created", None));
+        }
+        if self.state_history.iter().any(|c| c.at() < self.created_at) {
+            return Err(invalid("timestamp anteriore alla creazione", None));
+        }
+        if self.state_history.last().map(StateChange::state) != Some(self.state) {
             return Err(invalid("cronologia degli stati incoerente", None));
         }
+        for pair in self.state_history.windows(2) {
+            if let [prev, next] = pair {
+                check_history_step(prev, next)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_ops(&self) -> Result<(), DomainError> {
         for (index, op) in self.ops.iter().enumerate() {
-            let expected = u64::try_from(index).map_or(u64::MAX, |i| i + 1);
-            if op.seq() != expected {
+            if expected_seq(index) != Some(op.seq()) {
                 return Err(invalid(
                     "numeri di sequenza non consecutivi",
                     Some(op.seq()),
@@ -490,52 +659,63 @@ impl Journal {
             self.check_op_shape(op.phase(), op.op(), op.seq())?;
             self.validate_op_against_state(op)?;
         }
-        if let Some(path) = &self.baseline {
-            self.check_baseline(path)?;
-        }
         Ok(())
+    }
+
+    /// Le operazioni sull'istanza sono ammesse solo negli stati che ne consentono l'esito.
+    fn instance_op_allowed(&self, status: OpStatus) -> bool {
+        match self.state {
+            TxnState::Created | TxnState::Preparing | TxnState::Prepared | TxnState::Failed => {
+                false
+            }
+            TxnState::Committed => status == OpStatus::Done,
+            TxnState::RolledBack => status == OpStatus::Undone,
+            TxnState::Applying => status != OpStatus::Undone,
+            TxnState::RollingBack => true,
+        }
+    }
+
+    /// In lettura il purge richiede la conferma (U5): snapshot precedente in `PurgePending`
+    /// (in corso) oppure `Purged` (completato). `Retained` non ammette cancellazioni.
+    fn check_purge_confirmed(&self, seq: Option<u64>) -> Result<(), DomainError> {
+        let confirmed = self.previous_snapshot.is_some_and(|p| {
+            matches!(
+                p.status(),
+                SnapshotStatus::PurgePending | SnapshotStatus::Purged
+            )
+        });
+        if confirmed {
+            Ok(())
+        } else {
+            Err(invalid(
+                "purge senza conferma dello snapshot precedente",
+                seq,
+            ))
+        }
     }
 
     fn validate_op_against_state(&self, op: &JournalOp) -> Result<(), DomainError> {
         let seq = Some(op.seq());
-        let state = self.state;
         if op.phase().touches_instance() {
-            let ok = match state {
-                TxnState::Created | TxnState::Preparing | TxnState::Prepared | TxnState::Failed => {
-                    false
-                }
-                TxnState::Committed => op.status() == OpStatus::Done,
-                TxnState::RolledBack => op.status() == OpStatus::Undone,
-                TxnState::Applying => op.status() != OpStatus::Undone,
-                TxnState::RollingBack => true,
-            };
-            if !ok {
+            if !self.instance_op_allowed(op.status()) {
                 return Err(invalid(
                     "operazione sull'istanza incoerente con lo stato",
                     seq,
                 ));
             }
-        } else if !state.is_terminal()
-            || (op.phase() == Phase::Purge && state != TxnState::Committed)
+        } else if !self.state.is_terminal()
+            || (op.phase() == Phase::Purge && self.state != TxnState::Committed)
         {
             return Err(invalid(
                 "cancellazione definitiva fuori da uno stato terminale",
                 seq,
             ));
         }
-        if op.phase() == Phase::Apply
-            && op.status() == OpStatus::Done
-            && op.pre().to() != Observed::Absent
-        {
-            let covered = self
-                .covering_snapshot(op.op().destination())
-                .is_some_and(|s| s.status() == OpStatus::Done);
-            if !covered {
-                return Err(DomainError::UnprotectedOp {
-                    path: op.op().destination().clone(),
-                    seq,
-                });
-            }
+        if op.phase() == Phase::Purge {
+            self.check_purge_confirmed(seq)?;
+        }
+        if op.status() == OpStatus::Done && overwrites(op.phase(), op.pre()) {
+            self.ensure_covered(op.op().destination(), seq, true)?;
         }
         Ok(())
     }

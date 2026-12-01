@@ -6,9 +6,10 @@ use gtnh_domain::ids::{InstanceId, RelPath, TxnId};
 use gtnh_domain::snapshot::{PreviousSnapshot, SnapshotStatus};
 use gtnh_domain::time::Timestamp;
 use gtnh_domain::txn::{
-    Journal, JournalOpKind, Observed, OpStatus, Phase, PreState, RootIdentity, TxnErrorRecord,
-    TxnEvent, TxnKind, TxnState, txn_dir,
+    Journal, JournalOpKind, ManifestEntry, Observed, OpStatus, Phase, PreState, RootIdentity,
+    TxnErrorRecord, TxnEvent, TxnKind, TxnState, txn_dir,
 };
+use serde_json::{Value, json};
 
 const ALL_STATES: [TxnState; 8] = [
     TxnState::Created,
@@ -112,7 +113,7 @@ fn own(sub: &str) -> RelPath {
     txn_dir(TxnId::parse(ID).unwrap()).join(&rel(sub))
 }
 
-fn journal() -> Journal {
+fn new_journal(previous: Option<PreviousSnapshot>) -> Result<Journal, DomainError> {
     Journal::new(
         TxnId::parse(ID).unwrap(),
         "0.1.0".to_owned(),
@@ -124,11 +125,16 @@ fn journal() -> Journal {
         .unwrap(),
         TxnKind::Update,
         Sha256::from_bytes([1; 32]),
-        Some(PreviousSnapshot::new(
-            TxnId::parse(PREV).unwrap(),
-            SnapshotStatus::Retained,
-        )),
+        previous,
     )
+}
+
+fn journal() -> Journal {
+    new_journal(Some(PreviousSnapshot::new(
+        TxnId::parse(PREV).unwrap(),
+        SnapshotStatus::Retained,
+    )))
+    .unwrap()
 }
 
 fn existed() -> PreState {
@@ -173,11 +179,49 @@ fn applying() -> Journal {
         .unwrap()
 }
 
+fn error_record(state: TxnState, op_seq: Option<u64>) -> TxnErrorRecord {
+    TxnErrorRecord::new(
+        at(4),
+        state,
+        Some(Phase::Apply),
+        op_seq,
+        "io".to_owned(),
+        "errore di prova".to_owned(),
+        Some(5),
+    )
+    .unwrap()
+}
+
+/// Rappresentazione JSON del journal, da manomettere nei test di lettura.
+fn value_of(j: &Journal) -> Value {
+    serde_json::to_value(j).unwrap()
+}
+
+/// Lettura di un JSON: deve fallire, e restituisce il messaggio dell'errore.
+/// Serde incapsula il `DomainError` in un messaggio, quindi le varianti si riconoscono
+/// dal testo di `Display`.
+fn read_error(value: &Value) -> String {
+    serde_json::from_value::<Journal>(value.clone())
+        .unwrap_err()
+        .to_string()
+}
+
+fn journal_error(value: &Value) -> String {
+    let message = read_error(value);
+    assert!(
+        message.contains("journal non valido: "),
+        "errore inatteso: {message}"
+    );
+    message
+}
+
 #[test]
 fn new_journal_starts_created_with_history() {
     let j = journal();
     assert_eq!(j.state(), TxnState::Created);
     assert_eq!(j.state_history().len(), 1);
+    assert_eq!(j.state_history()[0].state(), TxnState::Created);
+    assert_eq!(j.state_history()[0].at(), at(0));
     assert_eq!(j.txn_dir(), txn_dir(TxnId::parse(ID).unwrap()));
     assert_eq!(j.txn_dir().as_str(), format!(".gtnh-updater/txn/{ID}"));
     assert!(matches!(
@@ -250,6 +294,31 @@ fn apply_done_requires_its_snapshot_done() {
 }
 
 #[test]
+fn snapshot_only_in_intent_does_not_protect_the_path() {
+    let (j, _) = snapshot_mods(applying());
+    let (j, apply) = apply_mods(j);
+    let r = j.mark(apply, OpStatus::Done);
+    assert!(
+        matches!(r, Err(DomainError::UnprotectedOp { .. })),
+        "uno snapshot solo in Intent non protegge il percorso"
+    );
+}
+
+#[test]
+fn covered_if_any_done_snapshot_covers_the_path() {
+    // Il primo snapshot che copre `mods` resta in Intent; un secondo, completato, lo copre.
+    let (j, _) = snapshot_mods(applying());
+    let (j, second) = snapshot_mods(j);
+    let (j, apply) = apply_mods(j);
+    let j = j
+        .mark(second, OpStatus::Done)
+        .unwrap()
+        .mark(apply, OpStatus::Done)
+        .unwrap();
+    assert_eq!(j.ops()[2].status(), OpStatus::Done);
+}
+
+#[test]
 fn snapshot_and_apply_ops_only_while_applying() {
     let created = journal();
     let r = created.push_op(
@@ -301,6 +370,42 @@ fn snapshot_ops_move_instance_content_into_own_snapshot_dir() {
         existed(),
     );
     assert!(matches!(other_txn, Err(DomainError::InvalidJournal { .. })));
+}
+
+#[test]
+fn apply_cannot_target_tool_dir() {
+    let r = applying().push_op(
+        Phase::Apply,
+        JournalOpKind::Move {
+            from: own("staging/x"),
+            to: rel(".gtnh-updater/x"),
+        },
+        fresh(),
+    );
+    assert!(matches!(r, Err(DomainError::ReservedPath { .. })));
+}
+
+#[test]
+fn snapshot_of_mods_does_not_protect_sibling_with_common_prefix() {
+    let (j, _) = snapshot_mods(applying());
+    let sibling = j.clone().push_op(
+        Phase::Apply,
+        JournalOpKind::Move {
+            from: own("staging/mods-old"),
+            to: rel("mods-old"),
+        },
+        PreState::new(Observed::Dir, Observed::Dir),
+    );
+    assert!(matches!(sibling, Err(DomainError::UnprotectedOp { .. })));
+    let inside = j.push_op(
+        Phase::Apply,
+        JournalOpKind::Move {
+            from: own("staging/x"),
+            to: rel("mods/x"),
+        },
+        PreState::new(Observed::Dir, Observed::Dir),
+    );
+    assert!(inside.is_ok(), "mods/x sta sotto lo snapshot di mods");
 }
 
 #[test]
@@ -378,6 +483,51 @@ fn purge_of_previous_snapshot_after_commit() {
 }
 
 #[test]
+fn purged_journal_roundtrips() {
+    let (j, seq) = committed()
+        .with_previous_snapshot_status(SnapshotStatus::PurgePending)
+        .unwrap()
+        .push_op(
+            Phase::Purge,
+            JournalOpKind::Delete {
+                path: txn_dir(TxnId::parse(PREV).unwrap()).join(&rel("snapshot")),
+            },
+            existed(),
+        )
+        .unwrap();
+    let j = j
+        .mark(seq, OpStatus::Done)
+        .unwrap()
+        .with_previous_snapshot_status(SnapshotStatus::Purged)
+        .unwrap();
+    let back: Journal = serde_json::from_value(value_of(&j)).unwrap();
+    assert_eq!(back, j, "un purge completato deve potersi rileggere");
+}
+
+#[test]
+fn read_rejects_purge_when_previous_snapshot_is_retained() {
+    let (j, seq) = committed()
+        .with_previous_snapshot_status(SnapshotStatus::PurgePending)
+        .unwrap()
+        .push_op(
+            Phase::Purge,
+            JournalOpKind::Delete {
+                path: txn_dir(TxnId::parse(PREV).unwrap()).join(&rel("snapshot")),
+            },
+            existed(),
+        )
+        .unwrap();
+    let j = j.mark(seq, OpStatus::Done).unwrap();
+    let mut value = value_of(&j);
+    value["previous_snapshot"]["status"] = json!("retained");
+    let message = journal_error(&value);
+    assert!(
+        message.contains("purge senza conferma"),
+        "U5: senza conferma lo snapshot resta: {message}"
+    );
+}
+
+#[test]
 fn purge_requires_previous_snapshot_marked_pending() {
     let prev_dir = txn_dir(TxnId::parse(PREV).unwrap());
     let r = committed().push_op(
@@ -389,6 +539,26 @@ fn purge_requires_previous_snapshot_marked_pending() {
         matches!(r, Err(DomainError::InvalidJournal { .. })),
         "Retained (U5): niente purge"
     );
+}
+
+#[test]
+fn journal_cannot_purge_its_own_snapshot() {
+    let own_previous = new_journal(Some(PreviousSnapshot::new(
+        TxnId::parse(ID).unwrap(),
+        SnapshotStatus::Retained,
+    )));
+    assert!(matches!(
+        own_previous,
+        Err(DomainError::InvalidJournal { .. })
+    ));
+}
+
+#[test]
+fn read_rejects_own_transaction_as_previous_snapshot() {
+    let mut value = value_of(&journal());
+    value["previous_snapshot"]["txn_id"] = json!(ID);
+    let message = journal_error(&value);
+    assert!(message.contains("snapshot precedente della stessa transazione"));
 }
 
 #[test]
@@ -420,10 +590,11 @@ fn cleanup_of_staging_and_tmp_allowed_in_any_terminal_state() {
 #[test]
 fn failed_journal_cannot_contain_instance_ops() {
     let (j, _) = snapshot_mods(applying());
-    let tampered = serde_json::to_string(&j)
-        .unwrap()
-        .replace("\"applying\"", "\"failed\"");
-    assert!(serde_json::from_str::<Journal>(&tampered).is_err());
+    let value = value_of(&j);
+    let tampered = value.to_string().replace("\"applying\"", "\"failed\"");
+    assert!(tampered.contains("\"failed\""));
+    let message = journal_error(&serde_json::from_str(&tampered).unwrap());
+    assert!(message.contains("operazione sull'istanza incoerente con lo stato"));
 }
 
 #[test]
@@ -447,6 +618,7 @@ fn rollback_marks_ops_undone_and_errors_are_append_only() {
     .unwrap();
     let j = j
         .record_error(err.clone())
+        .unwrap()
         .transition(TxnEvent::RollbackError, at(5))
         .unwrap();
     assert_eq!(
@@ -472,6 +644,20 @@ fn rollback_marks_ops_undone_and_errors_are_append_only() {
         j.mark(99, OpStatus::Done),
         Err(DomainError::InvalidJournal { .. })
     ));
+}
+
+#[test]
+fn rolling_back_journal_roundtrips_through_rollback_error() {
+    let (j, snap) = snapshot_mods(applying());
+    let j = j
+        .mark(snap, OpStatus::Done)
+        .unwrap()
+        .transition(TxnEvent::Abort, at(4))
+        .unwrap()
+        .transition(TxnEvent::RollbackError, at(5))
+        .unwrap();
+    let back: Journal = serde_json::from_value(value_of(&j)).unwrap();
+    assert_eq!(back, j, "RollingBack→RollingBack è un passaggio ammesso");
 }
 
 #[test]
@@ -514,6 +700,14 @@ fn copy_then_delete_is_marked_non_atomic() {
 }
 
 #[test]
+fn manifest_entry_exposes_its_fields() {
+    let entry = ManifestEntry::new(rel("mods/a.jar"), 10, Sha256::from_bytes([3; 32]));
+    assert_eq!(entry.path(), &rel("mods/a.jar"));
+    assert_eq!(entry.size(), 10);
+    assert_eq!(entry.sha256(), Sha256::from_bytes([3; 32]));
+}
+
+#[test]
 fn baseline_lives_in_own_txn_dir() {
     let j = journal().with_baseline(own("baseline/config.zip")).unwrap();
     assert_eq!(j.baseline(), Some(&own("baseline/config.zip")));
@@ -540,6 +734,124 @@ fn error_record_requires_a_kind() {
 }
 
 #[test]
+fn error_record_rejects_blank_kind_when_deserialized() {
+    let record = error_record(TxnState::Applying, None);
+    for blank in ["", "   "] {
+        let mut value = serde_json::to_value(&record).unwrap();
+        value["kind"] = json!(blank);
+        assert!(
+            serde_json::from_value::<TxnErrorRecord>(value).is_err(),
+            "kind {blank:?}"
+        );
+    }
+}
+
+#[test]
+fn error_record_getters_expose_at_and_os_code() {
+    let record = error_record(TxnState::Applying, Some(1));
+    assert_eq!(record.at(), at(4));
+    assert_eq!(record.os_code(), Some(5));
+    assert_eq!(record.op_seq(), Some(1));
+}
+
+#[test]
+fn record_error_rejects_unknown_op_seq() {
+    let (j, _) = snapshot_mods(applying());
+    let r = j.record_error(error_record(TxnState::Applying, Some(99)));
+    assert!(matches!(r, Err(DomainError::InvalidJournal { .. })));
+}
+
+#[test]
+fn record_error_rejects_state_never_reached() {
+    let r = journal().record_error(error_record(TxnState::Committed, None));
+    assert!(matches!(r, Err(DomainError::InvalidJournal { .. })));
+}
+
+#[test]
+fn read_rejects_error_referencing_unknown_op() {
+    let (j, _) = snapshot_mods(applying());
+    let j = j
+        .record_error(error_record(TxnState::Applying, Some(1)))
+        .unwrap();
+    let mut value = value_of(&j);
+    value["errors"][0]["op_seq"] = json!(99);
+    let message = journal_error(&value);
+    assert!(message.contains("errore su operazione inesistente"));
+}
+
+#[test]
+fn read_rejects_error_in_state_never_reached() {
+    let j = journal()
+        .record_error(error_record(TxnState::Created, None))
+        .unwrap();
+    let mut value = value_of(&j);
+    value["errors"][0]["state"] = json!("committed");
+    let message = journal_error(&value);
+    assert!(message.contains("errore in uno stato mai attraversato"));
+}
+
+#[test]
+fn forged_history_skipping_states_is_rejected() {
+    let mut value = value_of(&journal());
+    value["state"] = json!("committed");
+    value["state_history"] = json!([
+        {"state": "created", "at": 0},
+        {"state": "committed", "at": 1}
+    ]);
+    let message = journal_error(&value);
+    assert!(message.contains("passaggio di stato non ammesso"));
+}
+
+#[test]
+fn forged_history_applying_directly_from_created_is_rejected() {
+    let mut value = value_of(&journal());
+    value["state"] = json!("applying");
+    value["state_history"] = json!([
+        {"state": "created", "at": 0},
+        {"state": "applying", "at": 1}
+    ]);
+    let message = journal_error(&value);
+    assert!(message.contains("passaggio di stato non ammesso"));
+}
+
+#[test]
+fn forged_history_rolled_back_directly_from_created_is_rejected() {
+    let mut value = value_of(&journal());
+    value["state"] = json!("rolled_back");
+    value["state_history"] = json!([
+        {"state": "created", "at": 0},
+        {"state": "rolled_back", "at": 1}
+    ]);
+    let message = journal_error(&value);
+    assert!(message.contains("passaggio di stato non ammesso"));
+}
+
+#[test]
+fn history_timestamps_must_not_decrease() {
+    let j = journal().transition(TxnEvent::BeginPrepare, at(5)).unwrap();
+    let backwards = j.transition(TxnEvent::PrepareDone, at(3));
+    assert!(
+        matches!(backwards, Err(DomainError::InvalidJournal { .. })),
+        "il transition non accetta istanti decrescenti"
+    );
+    let mut value = value_of(&applying());
+    value["state_history"][2]["at"] = json!(0);
+    let message = journal_error(&value);
+    assert!(message.contains("timestamp decrescente"), "{message}");
+}
+
+#[test]
+fn history_timestamps_must_not_precede_creation() {
+    let mut value = value_of(&applying());
+    value["created_at"] = json!(10);
+    let message = journal_error(&value);
+    assert!(
+        message.contains("timestamp anteriore alla creazione"),
+        "{message}"
+    );
+}
+
+#[test]
 fn journal_serde_roundtrip_revalidates() {
     let j = committed();
     let json = serde_json::to_string_pretty(&j).unwrap();
@@ -551,9 +863,130 @@ fn journal_serde_roundtrip_revalidates() {
     assert!(serde_json::from_str::<Journal>(&unordered).is_err());
 }
 
+#[test]
+fn read_rejects_delete_before_commit() {
+    let (j, _) = snapshot_mods(applying());
+    let mut value = value_of(&j);
+    value["ops"].as_array_mut().unwrap().push(json!({
+        "seq": 2,
+        "phase": "cleanup",
+        "op": {"delete": {"path": own("staging")}},
+        "status": "intent",
+        "pre": {"from": "dir", "to": "absent"}
+    }));
+    let message = journal_error(&value);
+    assert!(message.contains("cancellazione definitiva fuori da uno stato terminale"));
+}
+
+#[test]
+fn read_rejects_apply_when_snapshot_not_done() {
+    let (j, _) = snapshot_mods(applying());
+    let (j, _) = apply_mods(j);
+    let mut value = value_of(&j);
+    value["ops"][1]["status"] = json!("done");
+    let message = read_error(&value);
+    assert!(message.contains("non protetta dallo snapshot"), "{message}");
+}
+
 mod props {
     use super::*;
     use proptest::prelude::*;
+
+    /// Nomi validi per `RelPath`: esclude i nomi riservati di Windows (`nul`, `con`, …).
+    fn safe_name() -> impl Strategy<Value = String> {
+        "[a-z]{1,8}".prop_filter("nome riservato o non valido", |s| RelPath::parse(s).is_ok())
+    }
+
+    fn move_or_copy(from: RelPath, to: RelPath, copy: bool) -> JournalOpKind {
+        if copy {
+            JournalOpKind::CopyThenDelete {
+                from,
+                to,
+                manifest: None,
+            }
+        } else {
+            JournalOpKind::Move { from, to }
+        }
+    }
+
+    /// Snapshot di ogni nome, poi apply (Move o Write) di ciascuno, tutto completato.
+    fn snapshot_then_apply(names: &[String], copied: &[bool]) -> Journal {
+        let pairs = names.iter().zip(copied);
+        let snapshotted = pairs.clone().fold(applying(), |j, (name, copy)| {
+            let op = move_or_copy(rel(name), own(&format!("snapshot/{name}")), *copy);
+            let (next, seq) = j.push_op(Phase::Snapshot, op, existed()).unwrap();
+            next.mark(seq, OpStatus::Done).unwrap()
+        });
+        pairs.fold(snapshotted, |j, (name, copy)| {
+            let op = move_or_copy(own(&format!("staging/{name}")), rel(name), *copy);
+            let (next, seq) = j
+                .push_op(
+                    Phase::Apply,
+                    op,
+                    PreState::new(Observed::Dir, Observed::Dir),
+                )
+                .unwrap();
+            let next = next.mark(seq, OpStatus::Done).unwrap();
+            let write = JournalOpKind::Write {
+                path: rel(&format!("{name}.cfg")),
+                sha256: Sha256::from_bytes([2; 32]),
+            };
+            let (next, seq) = next.push_op(Phase::Apply, write, fresh()).unwrap();
+            next.mark(seq, OpStatus::Done).unwrap()
+        })
+    }
+
+    fn committed_with_cleanup(names: &[String], copied: &[bool]) -> Journal {
+        let j = snapshot_then_apply(names, copied)
+            .with_baseline(own("baseline/config.zip"))
+            .unwrap()
+            .record_error(error_record(TxnState::Applying, None))
+            .unwrap()
+            .transition(TxnEvent::Commit, at(10))
+            .unwrap();
+        let (j, seq) = j
+            .push_op(
+                Phase::Cleanup,
+                JournalOpKind::Delete {
+                    path: own("staging"),
+                },
+                existed(),
+            )
+            .unwrap();
+        j.mark(seq, OpStatus::Done).unwrap()
+    }
+
+    fn failed_with_cleanup() -> Journal {
+        let j = journal()
+            .transition(TxnEvent::BeginPrepare, at(1))
+            .unwrap()
+            .transition(TxnEvent::Abort, at(2))
+            .unwrap()
+            .record_error(error_record(TxnState::Preparing, None))
+            .unwrap()
+            .with_baseline(own("baseline/config.zip"))
+            .unwrap();
+        let (j, first) = j
+            .push_op(
+                Phase::Cleanup,
+                JournalOpKind::Delete {
+                    path: own("staging"),
+                },
+                existed(),
+            )
+            .unwrap();
+        let j = j.mark(first, OpStatus::Done).unwrap();
+        let (j, second) = j
+            .push_op(
+                Phase::Cleanup,
+                JournalOpKind::Delete {
+                    path: own("tmp/x.tmp"),
+                },
+                existed(),
+            )
+            .unwrap();
+        j.mark(second, OpStatus::Done).unwrap()
+    }
 
     proptest! {
         /// Qualunque sequenza di eventi applicata alla macchina a stati resta nella tabella.
@@ -570,12 +1003,29 @@ mod props {
         }
 
         #[test]
-        fn journal_with_many_snapshot_ops_roundtrips(names in prop::collection::btree_set("[a-z]{1,8}", 1..8)) {
+        fn journal_with_many_snapshot_ops_roundtrips(names in prop::collection::btree_set(safe_name(), 1..8)) {
             let mut j = applying();
             for n in &names {
                 let (next, seq) = j.push_op(Phase::Snapshot, JournalOpKind::Move { from: rel(n), to: own(&format!("snapshot/{n}")) }, existed()).unwrap();
                 j = next.mark(seq, OpStatus::Done).unwrap();
             }
+            let back: Journal = serde_json::from_str(&serde_json::to_string(&j).unwrap()).unwrap();
+            prop_assert_eq!(back, j);
+        }
+
+        /// Sequenze valide complete (snapshot, apply, baseline, errori, cleanup) restano rileggibili.
+        #[test]
+        fn valid_journals_roundtrip(
+            names in prop::collection::btree_set(safe_name(), 1..6),
+            copied in prop::collection::vec(any::<bool>(), 6),
+            commit in any::<bool>(),
+        ) {
+            let names: Vec<String> = names.into_iter().collect();
+            let j = if commit {
+                committed_with_cleanup(&names, &copied)
+            } else {
+                failed_with_cleanup()
+            };
             let back: Journal = serde_json::from_str(&serde_json::to_string(&j).unwrap()).unwrap();
             prop_assert_eq!(back, j);
         }
