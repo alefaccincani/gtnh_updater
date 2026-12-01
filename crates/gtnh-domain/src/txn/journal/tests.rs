@@ -28,15 +28,15 @@ fn existed() -> PreState {
     PreState::new(Observed::Dir, Observed::Absent)
 }
 
-/// Journal `Committed` valido: snapshot e apply completati, cronologia di cinque stati.
-fn committed() -> Journal {
+/// Journal in `Applying`, senza operazioni.
+fn applying() -> Journal {
     let previous = PreviousSnapshot::new(TxnId::parse(PREVIOUS).unwrap(), SnapshotStatus::Retained);
     let root = RootIdentity::new(
         std::env::temp_dir().join("srv"),
         InstanceId::parse(PREVIOUS).unwrap(),
     )
     .unwrap();
-    let applying = Journal::new(
+    Journal::new(
         TxnId::parse(TXN).unwrap(),
         "0.1.0".to_owned(),
         at(0),
@@ -51,8 +51,37 @@ fn committed() -> Journal {
     .transition(TxnEvent::PrepareDone, at(2))
     .unwrap()
     .transition(TxnEvent::BeginApply, at(3))
-    .unwrap();
-    let (j, snapshot) = applying
+    .unwrap()
+}
+
+/// Journal in `Applying` con snapshot di `mods` e apply `Intent` su `mods` (destinazione occupata).
+fn applying_with_intent_overwrite() -> Journal {
+    let (j, _snapshot) = applying()
+        .push_op(
+            Phase::Snapshot,
+            JournalOpKind::Move {
+                from: rel("mods"),
+                to: own("snapshot/mods"),
+            },
+            existed(),
+        )
+        .unwrap();
+    let (j, _apply) = j
+        .push_op(
+            Phase::Apply,
+            JournalOpKind::Move {
+                from: own("staging/mods"),
+                to: rel("mods"),
+            },
+            PreState::new(Observed::Dir, Observed::Dir),
+        )
+        .unwrap();
+    j
+}
+
+/// Journal `Committed` valido: snapshot e apply completati, cronologia di cinque stati.
+fn committed() -> Journal {
+    let (j, snapshot) = applying()
         .push_op(
             Phase::Snapshot,
             JournalOpKind::Move {
@@ -178,5 +207,51 @@ fn own_transaction_as_previous_reports_previous_snapshot_same_txn() {
             reason: JournalReason::PreviousSnapshotSameTxn,
             ..
         }
+    ));
+}
+
+/// F1: un Apply `Intent` che sovrascrive un percorso richiede uno snapshot coprente non annullato,
+/// anche in lettura. La sonda cambia il percorso dello snapshot da `mods` a `config`.
+#[test]
+fn intent_overwrite_without_covering_snapshot_is_rejected_when_read() {
+    let mut value = value_of(&applying_with_intent_overwrite());
+    assert_eq!(value["ops"][0]["op"]["move"]["from"], json!("mods"));
+    value["ops"][0]["op"]["move"]["from"] = json!("config");
+    assert!(matches!(
+        rejection(value),
+        DomainError::UnprotectedOp { seq: Some(2), .. }
+    ));
+}
+
+/// Controllo inverso: il mutatore rifiuta un apply su `config` coperto solo da uno snapshot di
+/// `mods`, e la lettura del journal equivalente deve rifiutarlo allo stesso modo.
+#[test]
+fn overwrite_rejected_by_mutator_is_rejected_when_read() {
+    let (snapshot_only, _) = applying()
+        .push_op(
+            Phase::Snapshot,
+            JournalOpKind::Move {
+                from: rel("mods"),
+                to: own("snapshot/mods"),
+            },
+            existed(),
+        )
+        .unwrap();
+    let refused = snapshot_only.clone().push_op(
+        Phase::Apply,
+        JournalOpKind::Move {
+            from: own("staging/config"),
+            to: rel("config"),
+        },
+        PreState::new(Observed::Dir, Observed::Dir),
+    );
+    assert!(matches!(refused, Err(DomainError::UnprotectedOp { .. })));
+
+    let mut value = value_of(&applying_with_intent_overwrite());
+    value["ops"][1]["op"]["move"]["from"] = json!(own("staging/config").to_string());
+    value["ops"][1]["op"]["move"]["to"] = json!("config");
+    assert!(matches!(
+        rejection(value),
+        DomainError::UnprotectedOp { seq: Some(2), .. }
     ));
 }

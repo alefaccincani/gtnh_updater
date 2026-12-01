@@ -1113,3 +1113,491 @@ mod props {
         }
     }
 }
+
+// ---------- F2: annullamento dello snapshot e ordine del rollback ----------
+
+/// Journal in `RollingBack` con snapshot di `mods` e apply su `mods`, entrambi `Done`.
+fn rolling_back_with_done_pair() -> (Journal, u64, u64) {
+    let (j, snapshot) = snapshot_mods(applying());
+    let (j, apply) = apply_mods(j);
+    let j = j
+        .mark(snapshot, OpStatus::Done)
+        .unwrap()
+        .mark(apply, OpStatus::Done)
+        .unwrap()
+        .transition(TxnEvent::Abort, at(5))
+        .unwrap();
+    (j, snapshot, apply)
+}
+
+/// Il journal restituito dal mutatore deve rileggersi uguale (contratto del motore).
+fn assert_reads_back(j: &Journal) {
+    let back: Journal = serde_json::from_value(value_of(j)).unwrap();
+    assert_eq!(&back, j);
+}
+
+#[test]
+fn undoing_snapshot_before_done_apply_is_rejected() {
+    let (j, snapshot, _apply) = rolling_back_with_done_pair();
+    let err = j.mark(snapshot, OpStatus::Undone).unwrap_err();
+    assert!(matches!(
+        err,
+        DomainError::InvalidJournal {
+            reason: JournalReason::SnapshotUndoneBeforeDependentApply,
+            seq: Some(seq),
+        } if seq == snapshot
+    ));
+}
+
+#[test]
+fn undoing_snapshot_under_pending_intent_apply_is_rejected() {
+    let (j, snapshot) = snapshot_mods(applying());
+    let (j, _apply) = apply_mods(j);
+    let j = j.transition(TxnEvent::Abort, at(5)).unwrap();
+    let err = j.mark(snapshot, OpStatus::Undone).unwrap_err();
+    assert!(matches!(
+        err,
+        DomainError::InvalidJournal {
+            reason: JournalReason::SnapshotUndoneBeforeDependentApply,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn rollback_order_undo_apply_then_snapshot_is_accepted_and_reads_back() {
+    let (j, snapshot, apply) = rolling_back_with_done_pair();
+    let j = j
+        .mark(apply, OpStatus::Undone)
+        .unwrap()
+        .mark(snapshot, OpStatus::Undone)
+        .unwrap();
+    assert_reads_back(&j);
+}
+
+#[test]
+fn undoing_one_of_two_covering_snapshots_is_accepted_when_other_covers() {
+    let (j, snapshot_mods_seq) = snapshot_mods(applying());
+    let (j, snapshot_child) = j
+        .push_op(
+            Phase::Snapshot,
+            JournalOpKind::Move {
+                from: rel("mods/x"),
+                to: own("snapshot/mods/x"),
+            },
+            existed(),
+        )
+        .unwrap();
+    let (j, apply) = j
+        .push_op(
+            Phase::Apply,
+            JournalOpKind::Move {
+                from: own("staging/mods/x"),
+                to: rel("mods/x"),
+            },
+            PreState::new(Observed::Dir, Observed::Dir),
+        )
+        .unwrap();
+    let j = j
+        .mark(snapshot_mods_seq, OpStatus::Done)
+        .unwrap()
+        .mark(snapshot_child, OpStatus::Done)
+        .unwrap()
+        .mark(apply, OpStatus::Done)
+        .unwrap()
+        .transition(TxnEvent::Abort, at(5))
+        .unwrap();
+    let j = j.mark(snapshot_child, OpStatus::Undone).unwrap();
+    assert_reads_back(&j);
+}
+
+// ---------- Proprietà: ogni journal accettato dai mutatori supera la lettura ----------
+
+mod mutators_read_back {
+    use super::*;
+    use proptest::prelude::*;
+
+    const PROPERTY_CASES: u32 = 512;
+    const MAX_ACTIONS: usize = 40;
+    /// Transizioni di avanzamento iniziali delle sequenze guidate: Created -> Preparing -> Prepared -> Applying.
+    const GUIDED_PREFIX: usize = 3;
+    /// Coda casuale dopo lo scenario di annullamento guidato.
+    const ROLLBACK_TAIL: usize = 8;
+    /// Selettori di evento sotto questa soglia preferiscono gli eventi di avanzamento.
+    const PHASES: [Phase; 4] = [Phase::Snapshot, Phase::Apply, Phase::Purge, Phase::Cleanup];
+    /// Fasi pesate: le operazioni sull'istanza sono quelle che il journal deve rileggere, Purge e
+    /// Cleanup si ammettono solo in stati terminali e vengono proposti meno spesso.
+    const PHASE_MIX: [usize; 8] = [0, 0, 0, 1, 1, 1, 2, 3];
+    const SNAPSHOT_STATUSES: [SnapshotStatus; 3] = [
+        SnapshotStatus::Retained,
+        SnapshotStatus::PurgePending,
+        SnapshotStatus::Purged,
+    ];
+    const OP_STATUSES: [OpStatus; 3] = [OpStatus::Intent, OpStatus::Done, OpStatus::Undone];
+    const OBSERVED: [Observed; 3] = [Observed::Absent, Observed::File { size: 3 }, Observed::Dir];
+
+    /// Percorsi dell'istanza: insieme piccolo e sovrapposto, più il percorso riservato.
+    fn instance_paths() -> Vec<RelPath> {
+        vec![
+            rel("mods"),
+            rel("mods/x"),
+            rel("config"),
+            rel("scripts"),
+            rel(".gtnh-updater/instance.json"),
+        ]
+    }
+
+    /// Destinazioni proprie dello snapshot e dello staging, della tmp e della baseline.
+    fn own_paths() -> Vec<RelPath> {
+        vec![
+            own("snapshot/mods"),
+            own("snapshot/mods/x"),
+            own("snapshot/config"),
+            own("staging/mods"),
+            own("staging/mods/x"),
+            own("staging/config"),
+            own("tmp/a"),
+            own("baseline/cfg"),
+        ]
+    }
+
+    /// Percorsi dello snapshot precedente, da cancellare nel purge.
+    fn previous_paths() -> Vec<RelPath> {
+        let previous = txn_dir(TxnId::parse(PREV).unwrap());
+        vec![
+            previous.join(&rel("snapshot")),
+            previous.join(&rel("snapshot/mods")),
+        ]
+    }
+
+    /// Operazione con percorsi coerenti con la fase (`wellformed`) oppure libera, per esercitare
+    /// anche i rifiuti. Gli indici scelgono il percorso modulo la lunghezza dell'insieme.
+    #[derive(Debug, Clone, Copy)]
+    struct PushSpec {
+        phase: usize,
+        kind: usize,
+        from: usize,
+        to: usize,
+        pre_from: usize,
+        pre_to: usize,
+        wellformed: bool,
+    }
+
+    /// Come scegliere l'evento di una transizione, in base allo stato attuale.
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        /// Un evento di avanzamento legale (mai `Abort`, se possibile).
+        Progress,
+        /// `Abort` se legale, cioè in `Applying`; altrimenti come `Progress`.
+        AbortWhenApplying,
+        /// Uno degli eventi legali, scelto per indice.
+        Any(usize),
+        /// Un evento qualsiasi, anche illegale nello stato attuale.
+        Illegal(usize),
+    }
+
+    #[derive(Debug, Clone)]
+    enum Action {
+        Transition {
+            step: Step,
+            advance_ms: i64,
+        },
+        Push(PushSpec),
+        /// `index` sceglie un'operazione esistente (o un seq assente) modulo la lunghezza.
+        Mark {
+            index: usize,
+            status: usize,
+        },
+        RecordError {
+            state: usize,
+            op_index: Option<usize>,
+        },
+        PreviousStatus(usize),
+        Baseline(usize),
+    }
+
+    fn push_spec() -> impl Strategy<Value = PushSpec> {
+        (
+            0..PHASE_MIX.len(),
+            0..4_usize,
+            0..100_usize,
+            0..100_usize,
+            0..OBSERVED.len(),
+            0..OBSERVED.len(),
+            prop::bool::weighted(0.8),
+        )
+            .prop_map(
+                |(phase, kind, from, to, pre_from, pre_to, wellformed)| PushSpec {
+                    phase,
+                    kind,
+                    from,
+                    to,
+                    pre_from,
+                    pre_to,
+                    wellformed,
+                },
+            )
+    }
+
+    fn step_strategy() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            8 => Just(Step::Progress),
+            2 => Just(Step::AbortWhenApplying),
+            2 => (0..ALL_EVENTS.len()).prop_map(Step::Any),
+            1 => (0..ALL_EVENTS.len()).prop_map(Step::Illegal),
+        ]
+    }
+
+    fn action_strategy() -> impl Strategy<Value = Action> {
+        prop_oneof![
+            4 => (step_strategy(), 0..5_i64)
+                .prop_map(|(step, advance_ms)| Action::Transition { step, advance_ms }),
+            5 => push_spec().prop_map(Action::Push),
+            4 => (0..100_usize, 0..OP_STATUSES.len())
+                .prop_map(|(index, status)| Action::Mark { index, status }),
+            1 => (0..ALL_STATES.len(), proptest::option::of(0..100_usize))
+                .prop_map(|(state, op_index)| Action::RecordError { state, op_index }),
+            1 => (0..SNAPSHOT_STATUSES.len()).prop_map(Action::PreviousStatus),
+            1 => (0..100_usize).prop_map(Action::Baseline),
+        ]
+    }
+
+    /// Metà delle sequenze parte in modo guidato (BeginPrepare, PrepareDone, BeginApply), così la
+    /// generazione raggiunge spesso `Applying`; le altre sono interamente casuali. Lunghezza massima 40.
+    fn action_sequence() -> impl Strategy<Value = Vec<Action>> {
+        let random = proptest::collection::vec(action_strategy(), 0..=MAX_ACTIONS);
+        let guided = proptest::collection::vec(action_strategy(), 0..=MAX_ACTIONS - GUIDED_PREFIX);
+        let rollback = (
+            0..3_usize,
+            any::<bool>(),
+            1..=2_usize,
+            proptest::collection::vec(action_strategy(), 0..=ROLLBACK_TAIL),
+        );
+        prop_oneof![
+            random,
+            guided.prop_map(|rest| {
+                let prefix = std::iter::repeat_n(progress(), GUIDED_PREFIX);
+                prefix.chain(rest).collect()
+            }),
+            rollback.prop_map(|(path, undo_snapshot_first, pre_to, tail)| {
+                let mut actions: Vec<Action> =
+                    std::iter::repeat_n(progress(), GUIDED_PREFIX).collect();
+                actions.push(Action::Push(overwrite_pair_spec(path, false, pre_to)));
+                actions.push(Action::Push(overwrite_pair_spec(path, true, pre_to)));
+                actions.push(Action::Mark {
+                    index: 0,
+                    status: 1,
+                });
+                actions.push(Action::Mark {
+                    index: 1,
+                    status: 1,
+                });
+                actions.push(Action::Transition {
+                    step: Step::AbortWhenApplying,
+                    advance_ms: 0,
+                });
+                let undo_snapshot = Action::Mark {
+                    index: 0,
+                    status: 2,
+                };
+                let undo_apply = Action::Mark {
+                    index: 1,
+                    status: 2,
+                };
+                if undo_snapshot_first {
+                    actions.extend([undo_snapshot, undo_apply]);
+                } else {
+                    actions.extend([undo_apply, undo_snapshot]);
+                }
+                actions.extend(tail);
+                actions
+            }),
+        ]
+    }
+
+    fn progress() -> Action {
+        Action::Transition {
+            step: Step::Progress,
+            advance_ms: 0,
+        }
+    }
+
+    /// Snapshot (`apply == false`) o apply (`apply == true`) sul percorso `path`, entrambi coerenti.
+    fn overwrite_pair_spec(path: usize, apply: bool, pre_to: usize) -> PushSpec {
+        PushSpec {
+            phase: if apply { 3 } else { 0 },
+            kind: 0,
+            from: path,
+            to: 0,
+            pre_from: 0,
+            pre_to: if apply { pre_to } else { 0 },
+            wellformed: true,
+        }
+    }
+
+    fn start(with_previous: bool) -> Journal {
+        let previous = with_previous
+            .then(|| PreviousSnapshot::new(TxnId::parse(PREV).unwrap(), SnapshotStatus::Retained));
+        new_journal(previous).unwrap()
+    }
+
+    /// Sceglie il percorso di sorgente e destinazione per la fase, se `wellformed`.
+    fn push_paths(spec: PushSpec) -> (RelPath, RelPath) {
+        let instance = instance_paths();
+        let own = own_paths();
+        let previous = previous_paths();
+        if !spec.wellformed {
+            let all: Vec<&RelPath> = instance.iter().chain(&own).chain(&previous).collect();
+            let pick = |i: usize| all[i % all.len()].clone();
+            return (pick(spec.from), pick(spec.to));
+        }
+        match PHASES[PHASE_MIX[spec.phase]] {
+            Phase::Snapshot => (instance[spec.from % 3].clone(), own[spec.from % 3].clone()),
+            Phase::Apply => (
+                own[3 + spec.from % 3].clone(),
+                instance[spec.from % 3].clone(),
+            ),
+            Phase::Purge => (
+                previous[0].clone(),
+                previous[spec.to % previous.len()].clone(),
+            ),
+            Phase::Cleanup => (own[6].clone(), own[6 + spec.to % 2].clone()),
+        }
+    }
+
+    /// Tipo di operazione coerente con la fase, se `wellformed`; altrimenti libero.
+    fn op_kind_for(phase: Phase, spec: &PushSpec) -> usize {
+        match (spec.wellformed, phase) {
+            (false, _) => spec.kind,
+            (true, Phase::Snapshot) => spec.kind % 2,
+            (true, Phase::Apply) => spec.kind % 3,
+            (true, Phase::Purge | Phase::Cleanup) => 3,
+        }
+    }
+
+    fn build_op(kind: usize, from: RelPath, to: RelPath) -> JournalOpKind {
+        match kind {
+            0 => JournalOpKind::Move { from, to },
+            1 => JournalOpKind::CopyThenDelete {
+                from,
+                to,
+                manifest: None,
+            },
+            2 => JournalOpKind::Write {
+                path: to,
+                sha256: Sha256::from_bytes([7; 32]),
+            },
+            _ => JournalOpKind::Delete { path: to },
+        }
+    }
+
+    fn legal_events(state: TxnState) -> Vec<TxnEvent> {
+        ALL_EVENTS
+            .into_iter()
+            .filter(|event| state.transition(*event).is_ok())
+            .collect()
+    }
+
+    /// Sceglie l'evento secondo `step`. Gli eventi illegali restano possibili: il mutatore li rifiuta.
+    fn pick_event(journal: &Journal, step: Step) -> TxnEvent {
+        let candidates = legal_events(journal.state());
+        let progress = candidates
+            .iter()
+            .copied()
+            .find(|event| *event != TxnEvent::Abort)
+            .or_else(|| candidates.first().copied())
+            .unwrap_or(TxnEvent::Abort);
+        match step {
+            Step::Progress => progress,
+            Step::AbortWhenApplying if journal.state() == TxnState::Applying => TxnEvent::Abort,
+            Step::AbortWhenApplying => progress,
+            Step::Any(index) if !candidates.is_empty() => candidates[index % candidates.len()],
+            Step::Any(_) => progress,
+            Step::Illegal(index) => ALL_EVENTS[index % ALL_EVENTS.len()],
+        }
+    }
+
+    /// Esegue un'azione. Il risultato è quello del mutatore: l'errore è un rifiuto legittimo.
+    fn apply_action(
+        journal: Journal,
+        action: &Action,
+        now: Timestamp,
+    ) -> Result<Journal, DomainError> {
+        match action {
+            Action::Transition { step, .. } => {
+                let chosen = pick_event(&journal, *step);
+                journal.transition(chosen, now)
+            }
+            Action::Push(spec) => {
+                let phase = PHASES[PHASE_MIX[spec.phase]];
+                let (from, to) = push_paths(*spec);
+                let op = build_op(op_kind_for(phase, spec), from, to);
+                let pre = PreState::new(OBSERVED[spec.pre_from], OBSERVED[spec.pre_to]);
+                journal.push_op(phase, op, pre).map(|(next, _)| next)
+            }
+            Action::Mark { index, status } => {
+                let seq = match journal.ops().get(index % (journal.ops().len() + 1)) {
+                    Some(op) => op.seq(),
+                    None => 1 + journal.ops().len() as u64,
+                };
+                journal.mark(seq, OP_STATUSES[*status])
+            }
+            Action::RecordError { state, op_index } => {
+                let op_seq = op_index.and_then(|i| {
+                    journal
+                        .ops()
+                        .get(i % (journal.ops().len() + 1))
+                        .map(|op| op.seq())
+                });
+                let record = TxnErrorRecord::new(
+                    now,
+                    ALL_STATES[*state],
+                    Some(Phase::Apply),
+                    op_seq,
+                    "io".to_owned(),
+                    "errore di prova".to_owned(),
+                    None,
+                )?;
+                journal.record_error(record)
+            }
+            Action::PreviousStatus(index) => {
+                journal.with_previous_snapshot_status(SNAPSHOT_STATUSES[*index])
+            }
+            Action::Baseline(index) => {
+                let own = own_paths();
+                journal.with_baseline(own[index % own.len()].clone())
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: PROPERTY_CASES, ..ProptestConfig::default() })]
+
+        /// Ogni journal accettato da un mutatore supera la verifica completa in lettura e la sua
+        /// serializzazione si rilegge uguale. Le azioni rifiutate si scartano.
+        #[test]
+        fn every_journal_accepted_by_mutators_reads_back(
+            with_previous in any::<bool>(),
+            actions in action_sequence(),
+        ) {
+            let mut journal = start(with_previous);
+            let mut clock_ms = 0_i64;
+            for action in &actions {
+                if let Action::Transition { advance_ms, .. } = action {
+                    clock_ms += advance_ms;
+                }
+                if let Ok(next) = apply_action(journal.clone(), action, at(clock_ms)) {
+                    let back: Result<Journal, _> = serde_json::from_value(value_of(&next));
+                    prop_assert!(
+                        back.is_ok(),
+                        "il mutatore ha accettato un journal non rileggibile: {:?} dopo {:?}",
+                        back.err().map(|e| e.to_string()),
+                        action
+                    );
+                    prop_assert_eq!(back.unwrap(), next.clone());
+                    journal = next;
+                }
+            }
+        }
+    }
+}

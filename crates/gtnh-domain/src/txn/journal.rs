@@ -13,8 +13,7 @@
 //! - la cronologia degli stati segue la macchina a stati, con istanti non decrescenti.
 
 use super::{
-    JournalOp, JournalOpKind, Observed, OpStatus, Phase, PreState, TxnErrorRecord, TxnEvent,
-    TxnState,
+    JournalOp, JournalOpKind, OpStatus, Phase, PreState, TxnErrorRecord, TxnEvent, TxnState,
 };
 use crate::error::{DomainError, JournalReason, RootIdentityReason, ValidationError};
 use crate::hash::Sha256;
@@ -22,6 +21,9 @@ use crate::ids::{InstanceId, PathCase, RESERVED_TOOL_DIR, RelPath, TxnId};
 use crate::snapshot::{PreviousSnapshot, SnapshotStatus};
 use crate::time::Timestamp;
 use std::path::PathBuf;
+
+mod coverage;
+use coverage::{check_overwrite_coverage, check_snapshot_undo, ensure_covered, overwrites};
 
 const SCHEMA_VERSION: u32 = 1;
 const FIRST_SEQ: u64 = 1;
@@ -170,19 +172,6 @@ fn check_previous_snapshot(
     }
 }
 
-/// Un'operazione che sovrascrive un percorso esistente (apply su destinazione occupata).
-fn overwrites(phase: Phase, pre: PreState) -> bool {
-    phase == Phase::Apply && pre.to() != Observed::Absent
-}
-
-/// Lo snapshot può coprire un percorso: non annullato, e completato se `must_be_done`.
-fn is_usable_snapshot(op: &JournalOp, must_be_done: bool) -> bool {
-    match (must_be_done, op.status()) {
-        (true, OpStatus::Done) | (false, OpStatus::Intent | OpStatus::Done) => true,
-        (true, OpStatus::Intent | OpStatus::Undone) | (false, OpStatus::Undone) => false,
-    }
-}
-
 fn ensure_not_reserved(path: &RelPath) -> Result<(), DomainError> {
     if path.is_reserved() {
         Err(DomainError::ReservedPath { path: path.clone() })
@@ -315,7 +304,7 @@ impl Journal {
         self.check_phase_allowed(phase, seq)?;
         self.check_op_shape(phase, &op, seq)?;
         if overwrites(phase, pre) {
-            self.ensure_covered(op.destination(), Some(seq), false)?;
+            ensure_covered(&self.ops, op.destination(), Some(seq), false)?;
         }
         let mut ops = self.ops;
         ops.push(JournalOp::new(seq, phase, op, pre));
@@ -505,32 +494,6 @@ impl Journal {
         }
     }
 
-    /// Un percorso sovrascritto dall'apply è coperto se almeno uno snapshot coprente lo è.
-    /// Con `must_be_done` lo snapshot deve essere completato; altrimenti basta che non sia
-    /// annullato (registrazione dell'intent).
-    fn ensure_covered(
-        &self,
-        path: &RelPath,
-        seq: Option<u64>,
-        must_be_done: bool,
-    ) -> Result<(), DomainError> {
-        let covered = self.ops.iter().any(|o| {
-            o.phase() == Phase::Snapshot
-                && is_usable_snapshot(o, must_be_done)
-                && o.op()
-                    .source()
-                    .is_some_and(|src| path.is_same_or_under(src, PathCase::Insensitive))
-        });
-        if covered {
-            Ok(())
-        } else {
-            Err(DomainError::UnprotectedOp {
-                path: path.clone(),
-                seq,
-            })
-        }
-    }
-
     fn check_status_change(&self, op: &JournalOp, status: OpStatus) -> Result<(), DomainError> {
         let seq = Some(op.seq());
         let legal = matches!(
@@ -556,7 +519,10 @@ impl Journal {
             return Err(invalid(JournalReason::InstanceOpOutsideApplying, seq));
         }
         if status == OpStatus::Done && overwrites(op.phase(), op.pre()) {
-            self.ensure_covered(op.op().destination(), seq, true)?;
+            ensure_covered(&self.ops, op.op().destination(), seq, true)?;
+        }
+        if status == OpStatus::Undone && op.phase() == Phase::Snapshot {
+            check_snapshot_undo(&self.ops, op.seq())?;
         }
         Ok(())
     }
@@ -685,10 +651,7 @@ impl Journal {
         if op.phase() == Phase::Purge {
             self.check_purge_confirmed(seq)?;
         }
-        if op.status() == OpStatus::Done && overwrites(op.phase(), op.pre()) {
-            self.ensure_covered(op.op().destination(), seq, true)?;
-        }
-        Ok(())
+        check_overwrite_coverage(&self.ops, op)
     }
 }
 

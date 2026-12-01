@@ -207,4 +207,6 @@ pub enum JournalReason {
     PurgeNotConfirmed,
     #[error("cancellazione definitiva fuori da uno stato terminale")]
     DeleteOutsideTerminal,
+    #[error("snapshot annullato prima di un apply che ne dipende")]
+    SnapshotUndoneBeforeDependentApply,
 }
