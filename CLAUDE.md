@@ -54,7 +54,9 @@ Convenzioni del dominio:
   rivalida; le modifiche restituiscono valori nuovi (`with_*`, `declare_*`, `push_op`, `mark`).
 - Errori: `ValidationError` per i singoli valori, `DomainError` per le regole tra valori.
 - `RelPath` applica le stesse regole su tutte le piattaforme. `.gtnh-updater` è la directory riservata del tool
-  (confronto case-insensitive) e non può comparire nei percorsi dell'istanza.
+  (confronto case-insensitive). È riservata solo alla radice dell'istanza, cioè come primo segmento di un
+  `RelPath` (M2-A, confermato nella revisione di M2). In un segmento più profondo, come `mods/.gtnh-updater`,
+  è un nome qualsiasi.
 
 ### Modello transazionale (`gtnh-domain::txn`, motore in M4)
 
