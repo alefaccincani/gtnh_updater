@@ -337,18 +337,12 @@ fn nightly_to_release_is_a_channel_switch_not_a_downgrade() {
 }
 
 #[test]
-fn switching_between_nightly_channels_is_a_channel_switch() {
+fn switching_between_nightly_channels_is_not_a_channel_switch() {
     let p = plan_between(
         Some(nightly(NightlyChannel::Daily, NEWER_TAG)),
         nightly(NightlyChannel::Experimental, NEWER_TAG),
     );
-    assert_eq!(
-        p.warnings(),
-        &[PlanWarning::ChannelSwitch {
-            from: Channel::Daily,
-            to: Channel::Experimental,
-        }]
-    );
+    assert!(p.warnings().is_empty());
 }
 
 #[test]
@@ -370,20 +364,26 @@ fn nightly_to_newer_nightly_tag_has_no_warning() {
 }
 
 #[test]
-fn older_nightly_tag_on_another_channel_reports_both_warnings() {
+fn older_nightly_tag_on_another_nightly_channel_is_only_a_downgrade() {
     let p = plan_between(
         Some(nightly(NightlyChannel::Daily, NEWER_TAG)),
         nightly(NightlyChannel::Experimental, OLDER_TAG),
     );
+    assert_eq!(p.warnings(), &[PlanWarning::Downgrade]);
+}
+
+#[test]
+fn release_to_experimental_is_a_channel_switch() {
+    let p = plan_between(
+        Some(release("2.9.1")),
+        nightly(NightlyChannel::Experimental, NEWER_TAG),
+    );
     assert_eq!(
         p.warnings(),
-        &[
-            PlanWarning::Downgrade,
-            PlanWarning::ChannelSwitch {
-                from: Channel::Daily,
-                to: Channel::Experimental,
-            },
-        ]
+        &[PlanWarning::ChannelSwitch {
+            from: Channel::Release,
+            to: Channel::Experimental,
+        }]
     );
 }
 

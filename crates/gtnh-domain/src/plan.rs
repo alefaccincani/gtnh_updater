@@ -50,8 +50,8 @@ pub enum ConfirmationKind {
 pub enum PlanWarning {
     /// F43: la versione di destinazione è precedente a quella installata.
     Downgrade,
-    /// Cambio di canale: l'ordine tra Release e Nightly non è definito, quindi non è un downgrade.
-    /// Avviso senza conferma.
+    /// Cambio tra Release e Nightly: l'ordine tra le due famiglie non è definito, quindi non è un
+    /// downgrade. Avviso senza conferma. Non emesso tra Daily ed Experimental.
     ChannelSwitch { from: Channel, to: Channel },
     /// D4: pack ZIP senza sidecar `.sha256`, installato con avviso.
     UnverifiedPack { artifact: FileName },
@@ -252,10 +252,18 @@ fn is_downgrade(from: Option<&InstalledVersion>, to: &InstalledVersion) -> bool 
     }
 }
 
+/// Solo Release↔Nightly: l'ordine tra le due famiglie non è definito. Daily↔Experimental non è
+/// un cambio di canale avvisato: per quei passaggi conta solo l'ordine dei tag (Downgrade).
 fn channel_switch(from: Option<&InstalledVersion>, to: &InstalledVersion) -> Option<PlanWarning> {
     let from = from?.channel();
     let to = to.channel();
-    (from != to).then_some(PlanWarning::ChannelSwitch { from, to })
+    let switches = match (from, to) {
+        (Channel::Release, Channel::Daily | Channel::Experimental)
+        | (Channel::Daily | Channel::Experimental, Channel::Release) => true,
+        (Channel::Release, Channel::Release)
+        | (Channel::Daily | Channel::Experimental, Channel::Daily | Channel::Experimental) => false,
+    };
+    switches.then_some(PlanWarning::ChannelSwitch { from, to })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
