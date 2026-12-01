@@ -6,6 +6,6 @@ mod op;
 mod state;
 
 pub use error_record::TxnErrorRecord;
-pub use journal::{Journal, RootIdentity, TxnKind, txn_dir};
+pub use journal::{Journal, RootIdentity, StateChange, TxnKind, txn_dir};
 pub use op::{JournalOp, JournalOpKind, ManifestEntry, Observed, OpStatus, Phase, PreState};
 pub use state::{TxnEvent, TxnState};

@@ -23,11 +23,30 @@ impl Phase {
 }
 
 /// Voce del manifest di una copia cross-filesystem, verificata prima di cancellare la sorgente.
+/// Tipi validati alla costruzione; nessuna invariante aggiuntiva da verificare nel journal.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ManifestEntry {
-    pub path: RelPath,
-    pub size: u64,
-    pub sha256: Sha256,
+    path: RelPath,
+    size: u64,
+    sha256: Sha256,
+}
+
+impl ManifestEntry {
+    pub fn new(path: RelPath, size: u64, sha256: Sha256) -> Self {
+        Self { path, size, sha256 }
+    }
+
+    pub fn path(&self) -> &RelPath {
+        &self.path
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn sha256(&self) -> Sha256 {
+        self.sha256
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -103,6 +122,8 @@ impl PreState {
     }
 }
 
+/// Operazione del journal. Le invarianti (fase, percorsi, stato e copertura dello snapshot)
+/// dipendono dal contesto del journal e sono verificate da `Journal::validate`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct JournalOp {
     seq: u64,
