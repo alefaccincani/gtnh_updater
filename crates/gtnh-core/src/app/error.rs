@@ -93,6 +93,14 @@ impl FsError {
             Self::Io { .. } | Self::CrossDevice { .. } => false,
         }
     }
+
+    /// Solo il file bloccato su Windows è transitorio: il core può riprovare da solo.
+    fn is_retryable(&self) -> bool {
+        match self {
+            Self::SharingViolation { .. } => true,
+            Self::Io { .. } | Self::CrossDevice { .. } | Self::DiskFull { .. } => false,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -131,15 +139,17 @@ impl SafeUrl {
     }
 }
 
-/// Rimuove l'userinfo (`utente:password@`): tutto fino all'ultimo `@` dell'authority,
-/// cioè prima del primo `/` che segue `://` (o dall'inizio, senza schema).
+/// Rimuove l'userinfo (`utente:password@`). Redazione fail-closed: si toglie tutto, dopo `://`
+/// (o dall'inizio, senza schema), fino all'ultimo `@`. L'input arriva già senza query e frammento.
+/// Una password con `/` non codificato sposta la fine apparente dell'authority, quindi non ci si
+/// ferma al primo `/`. Costo: un `@` nel percorso fa perdere nel log la parte che lo precede
+/// (`https://h/a@b` diventa `https://b`). Si preferisce perdere informazione che esporre credenziali.
 fn strip_userinfo(url: &str) -> String {
     let authority_start = url
         .find(SCHEME_SEPARATOR)
         .map_or(0, |index| index + SCHEME_SEPARATOR.len());
     let rest = &url[authority_start..];
-    let authority_len = rest.find('/').unwrap_or(rest.len());
-    match rest[..authority_len].rfind('@') {
+    match rest.rfind('@') {
         Some(at) => format!("{}{}", &url[..authority_start], &rest[at + 1..]),
         None => url.to_owned(),
     }
@@ -519,8 +529,13 @@ impl CoreError {
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Http(e) => e.is_retryable(),
-            Self::Fs(FsError::SharingViolation { .. }) => true,
-            _ => false,
+            Self::Fs(e) => e.is_retryable(),
+            Self::Domain(_)
+            | Self::Integrity(_)
+            | Self::Txn(_)
+            | Self::Recovery(_)
+            | Self::Config(_)
+            | Self::Platform(_) => false,
         }
     }
 
@@ -590,7 +605,17 @@ impl CoreError {
             Self::Fs(e)
             | Self::Txn(TxnError::Journal(e) | TxnError::Op { source: e, .. })
             | Self::Config(ConfigError::Io(e)) => e.os_code(),
-            _ => None,
+            Self::Txn(TxnError::Locked)
+            | Self::Config(
+                ConfigError::Parse { .. }
+                | ConfigError::Schema { .. }
+                | ConfigError::UnsupportedSchemaVersion { .. },
+            )
+            | Self::Domain(_)
+            | Self::Http(_)
+            | Self::Integrity(_)
+            | Self::Recovery(_)
+            | Self::Platform(_) => None,
         }
     }
 }

@@ -236,8 +236,16 @@ fn safe_url_removes_userinfo() {
         ),
         ("https://user@example.com/a", "https://example.com/a"),
         ("https://user:p@ss@example.com/a", "https://example.com/a"),
-        ("https://h/a@b", "https://h/a@b"),
-        ("https://h/a@b?x=1", "https://h/a@b"),
+        // Revisione finale M2 (F3): una password con `/` non codificato sposta la fine
+        // apparente dell'authority. La redazione è fail-closed: si toglie tutto fino
+        // all'ultimo `@` prima della query, anche quando `@` sta nel percorso.
+        (
+            "https://user:pa/ss@host.example/x.zip",
+            "https://host.example/x.zip",
+        ),
+        ("user:pa/ss@host.example/x", "host.example/x"),
+        ("https://h/a@b", "https://b"),
+        ("https://h/a@b?x=1", "https://b"),
         ("https://h?x@y", "https://h"),
         ("user:pass@example.com/a", "example.com/a"),
         ("https://example.com", "https://example.com"),

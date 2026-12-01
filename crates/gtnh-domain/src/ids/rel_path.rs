@@ -101,7 +101,10 @@ pub(crate) fn validate_rel_path(input: &str) -> Result<(), RelPathIssue> {
 const FORBIDDEN_CHARS: &[char] = &['\\', ':', '<', '>', '"', '|', '?', '*'];
 
 /// Nomi di dispositivo riservati da Windows, indipendentemente dall'estensione.
-/// `LPT0` non compare nell'elenco Microsoft e resta valido.
+/// Fonte: Microsoft, "Naming Files, Paths, and Namespaces" (verificata il 2026-12-01). L'elenco
+/// ufficiale comprende `COM1`–`COM9` e `LPT1`–`LPT9`, più gli apici `¹²³`. `COM0` non compare
+/// nell'elenco, ma la stessa pagina dice che è un symlink al dispositivo `Serial0` nel namespace
+/// `Global??`: lo rifiutiamo per prudenza. `LPT0` non è citato in alcun punto e resta valido.
 const RESERVED_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4",
     "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT1", "LPT2", "LPT3", "LPT4",
