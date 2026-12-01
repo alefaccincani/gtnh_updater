@@ -1,6 +1,6 @@
 # M2 — Design dell'architettura Rust (revisione 2)
 
-> Stato: **in attesa di approvazione finale** · 2026-12-01
+> Stato: **approvato** il 2026-12-01 insieme al piano di implementazione M2 (proposte P-* incluse) · implementato sul branch `m2-architecture`
 > Riferimento: `ROADMAP.md` dopo la revisione di coerenza del 2026-12-01 (§10 della roadmap)
 >
 > **Legenda** (ogni affermazione di scelta porta uno di questi marcatori):
@@ -748,7 +748,7 @@ Corrette in roadmap (M2-E e seconda revisione, registro §10):
 
 ---
 
-## Proposte ancora da approvare
+## Proposte (approvate il 2026-12-01 con il piano M2)
 
 | Id | Proposta | Perché serve una decisione |
 |---|---|---|
@@ -761,4 +761,32 @@ Corrette in roadmap (M2-E e seconda revisione, registro §10):
 | **P-Q1** | `cargo llvm-cov` per la copertura del domain | strumento nuovo |
 | **P-B1** | Baseline delle config per transazione (§6.7), anche per il canale Release | cambia il modello dell'originale e tocca F27 |
 
-Tutte le altre voci marcate **[Proposta]** restano proposte: si approvano con l'approvazione finale del documento oppure vanno indicate esplicitamente come da cambiare.
+Le altre voci marcate **[Proposta]** sono state implementate come descritte, salvo gli scostamenti elencati sotto.
+
+---
+
+## Note di implementazione (M2, 2026-12-01)
+
+Scostamenti e precisazioni emersi scrivendo il codice. Nessuno cambia una decisione approvata.
+
+1. **Dipendenze effettive di M2** (introduzione progressiva, M2-C).
+   - domain: `serde`, `thiserror`, `hex`, `uuid`; per i test `proptest` e `serde_json`;
+   - core: `gtnh-domain`, `thiserror`;
+   - tui: `gtnh-core`.
+
+   `tokio`, `tracing`, `tracing-subscriber` e `anyhow` non servono finché il core contiene solo tipi: arrivano in M3.
+2. **Version history**: la pagina ha 43 voci, ma una ("April fools 2025", etichettata Stable) non è una versione. La fixture contiene 42 versioni (18 Stable, 16 Beta, 8 RC); il parser rifiuta quella voce.
+3. **`ClientInstall.game_dir` è opzionale**: ATLauncher tiene mod e config nella radice dell'istanza, senza `.minecraft`.
+4. **`ModDiff`** confronta i nomi file esatti e produce `to_download`, `unchanged`, `to_remove` e `custom_kept`. La distinzione aggiunta/aggiornata e le mod override richiedono `mod_basename`, che la roadmap colloca in M3.
+5. **Approvazione (U5 + U8)**:
+   - in modalità interattiva, senza la conferma del purge l'update prosegue e lo snapshot precedente resta `Retained`;
+   - senza TTY, ogni conferma richiesta dai warning deve arrivare da un flag, altrimenti il piano non è approvabile e l'update è annullato.
+
+   Senza file estranei il purge dello snapshot precedente avviene normalmente (R3).
+6. **Eventi della transazione**: `BeginPrepare`, `PrepareDone`, `BeginApply`, `Commit`, `Abort` (errore, annullamento o crash rilevato al recovery), `RollbackDone`, `RollbackError`. `Abort` porta a `Failed` prima di `Applying` e a `RollingBack` durante `Applying`.
+7. **Fasi del journal**: `Snapshot`, `Apply`, `Purge` (snapshot precedente, solo dopo `Committed` e con stato `PurgePending`) e `Cleanup` (`staging/` e `tmp/` propri, in qualunque stato terminale, P-D1).
+   - `Undone` è definitivo e ammesso solo in `RollingBack`;
+   - `Commit` richiede tutte le operazioni sull'istanza `Done`, `RollbackDone` tutte `Undone`.
+8. **Lint nei test di integrazione**: oltre a `unwrap_used`/`expect_used` serve anche `clippy::panic` nell'`allow` iniziale di ogni file in `tests/`.
+9. **Copertura** di `gtnh-domain`, misurata con `cargo llvm-cov`: 89,7% delle righe.
+

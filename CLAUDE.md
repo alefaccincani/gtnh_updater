@@ -4,84 +4,86 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Stato del progetto
 
-Riscrittura in Rust di **GTNH Updater v0.5.2-beta** (PowerShell 7, ~15k righe), il cui sorgente di riferimento
-è in `../GTNH-Updater-main` (fuori da questo repo, sola lettura).
+Riscrittura in Rust di **GTNH Updater v0.5.2-beta** (PowerShell 7, 18 file, ~15k righe). Il sorgente di
+riferimento è in `../GTNH-Updater-main` (fuori da questo repo, sola lettura, con grafo graphify locale).
 
-Per ora il repo contiene solo `README.md` e `ROADMAP.md`: **non c'è ancora codice Rust**. `ROADMAP.md` è la
-fonte di verità per architettura, decisioni (D1–D12, U1–U9), difetti dell'originale (R1–R14), matrice delle
-funzionalità (F01–F54) e milestone. Le decisioni datate in §5 prevalgono sul resto del documento.
+- `ROADMAP.md`: fonte di verità per milestone, decisioni (D1–D12, U1–U9), difetti dell'originale (R1–R15) e
+  matrice delle funzionalità (F01–F54). Le decisioni datate in §5 prevalgono sul resto; §10 registra le modifiche.
+- `docs/design/M2-design.md`: design approvato di M2 (decisioni M2-A…E e proposte P-*), con le note di
+  implementazione in fondo. `docs/ARCHITECTURE.md`, `docs/TRANSACTION_MODEL.md` e `docs/adr/` ne sono la sintesi.
+- I deliverable di M1 (`docs/FEATURE_MATRIX.md`, `fixtures/`, …) **non esistono**: il progetto è stato ricreato
+  da zero. Non cercarli.
+- **M2** è implementata sul branch `m2-architecture`. Nessuna milestone parte finché la precedente non ha
+  superato il suo gate (ROADMAP §6). U9: CI tramite push del branch di milestone e PR in **bozza** verso `main`,
+  mai merge.
 
-- Il progetto viene ricreato da zero: i deliverable di M1 citati in `ROADMAP.md` (`docs/*.md`, `fixtures/`)
-  **non esistono** in questo repo. Non darli per presenti e non cercarli; le decisioni U1–U9 valgono come
-  riportate in ROADMAP §5.
-- Prossimo passo: **M2**, prima la specifica di design (da far approvare), poi piano e codice.
-- Nessuna milestone parte finché la precedente non ha superato il suo **gate** (ROADMAP §6).
-- U9: la CI si ottiene con push del solo branch di milestone e PR in **bozza** verso `main`, mai merge.
+## Comandi
 
-## Comandi (previsti, da M2 in poi)
-
-Toolchain fissata in `rust-toolchain.toml`: edition 2024, MSRV 1.99.1 (D12).
+Toolchain e MSRV fissati a 1.99.1 in `rust-toolchain.toml` (edition 2024, resolver 3).
 
 ```bash
 cargo build
-cargo test                          # tutto il workspace
-cargo test -p gtnh-domain <nome>    # singolo test in un crate
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo deny check                    # licenze e advisory
+cargo test --workspace
+cargo test -p gtnh-domain --test txn             # un file di test di integrazione
+cargo test -p gtnh-domain --test txn commit      # solo i test il cui nome contiene "commit"
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo deny check
+bash ci/arch-check.sh                            # regole di dipendenza tra crate
+bash ci/toolchain-check.sh                       # toolchain = rust-version = 1.99.1
+cargo llvm-cov -p gtnh-domain --fail-under-lines 80
 ```
 
-CI bloccante su Windows, Linux e macOS (D9). Lint di workspace: niente `unwrap`/`expect` fuori dai test.
-Il progetto deve restare compilabile e con test verdi a ogni merge.
+La CI (`.github/workflows/ci.yml`) esegue fmt, clippy e test su Ubuntu, Windows e macOS, più deny, toolchain e
+architettura.
 
-## Architettura (to-be, ROADMAP §3)
+## Architettura
 
-Workspace Cargo a 3 crate, con dipendenze `tui → core → domain` imposte dal compilatore:
+Workspace a tre crate con dipendenze `gtnh-tui → gtnh-core → gtnh-domain`, verificate da `ci/arch-check.sh`:
 
-- `crates/gtnh-domain`: tipi puri con invarianti e costruttori validati (newtype `RelPath`, `ModId`,
-  `Sha256`, `Sha1`, `GtnhVersion`). Solo `serde`, `thiserror`, `semver`: niente tokio, reqwest o filesystem.
-- `crates/gtnh-core`: `app/` (casi d'uso, `Command` in ingresso, `ProgressEvent` in uscita), `services/`
-  (detection, stable, nightly, mod_sync, preservation, config_patcher, verification, …), `infra/`
-  (network, fs, archive, cache, config, lock, txn, log, platform). Non deve dipendere da `ratatui`
-  (verificato in CI con `cargo tree`).
-- `crates/gtnh-tui`: binario ratatui + crossterm. Non tocca mai il filesystem: parla solo con `gtnh-core::app`.
+- `gtnh-domain`: tipi puri. Dipendenze dirette ammesse **esattamente** `hex serde thiserror uuid`: aggiungerne una
+  richiede di aggiornare `ci/arch-check.sh` e l'ADR 0011. Nessun I/O, orologio o generazione di UUID.
+- `gtnh-core`: unica API pubblica `gtnh_core::app` (`Command`, `Event`, `StartOptions`, errori, re-export del
+  dominio). `infra` è privato. Non deve dipendere da `ratatui`/`crossterm`. In M2 contiene solo tipi; `Core`
+  (avvio, lock, recovery) arriva in M3.
+- `gtnh-tui`: binario `gtnh-updater`. Non dipende direttamente da `gtnh-domain`: usa i re-export di `app`.
 
-Trait di porta (`Http`, `Fs`, `Clock`) solo dove servono implementazioni diverse nei test (es. `Fs` con
-fault injection in M4).
+Convenzioni del dominio:
 
-### Modello transazionale (il punto critico)
+- Campi privati; costruttori fallibili (`parse`, `new`); `serde(try_from = …)` così anche la deserializzazione
+  rivalida; le modifiche restituiscono valori nuovi (`with_*`, `declare_*`, `push_op`, `mark`).
+- Errori: `ValidationError` per i singoli valori, `DomainError` per le regole tra valori.
+- `RelPath` applica le stesse regole su tutte le piattaforme. `.gtnh-updater` è la directory riservata del tool
+  (confronto case-insensitive) e non può comparire nei percorsi dell'istanza.
 
-Ogni modifica distruttiva all'istanza GTNH passa dal Transaction Engine (`core::infra::txn`):
+### Modello transazionale (`gtnh-domain::txn`, motore in M4)
 
-- Journal `txn.json` scritto in modo atomico con fsync, nella directory di transazione sullo **stesso
-  filesystem dell'istanza**; ogni operazione registrata come `Intent` prima di eseguirla, `Done` dopo.
-- Stati `Created → Preparing → Prepared → Applying → Committed` (+ `RollingBack → RolledBack`, `Failed`),
-  transizioni validate dal tipo.
-- Snapshot **prima** di ogni modifica, con ambito calcolato dal piano (non da un elenco fisso). Se lo
-  snapshot fallisce si annulla e si interrompe: non esiste "continua senza snapshot".
-- Rollback idempotente (ripercorre il journal al contrario controllando lo stato reale). Lo snapshot
-  precedente si elimina solo dopo il commit del nuovo.
-- All'avvio un journal non `Committed` blocca tutto finché l'utente non sceglie *Riprendi rollback* o
-  *Ispeziona*.
-- Cross-filesystem: copia + fsync + verifica + delete, marcato `non_atomic`. L'update è recuperabile, non
-  atomico: non dichiararlo atomico.
+Dettagli in `docs/TRANSACTION_MODEL.md`. Punti che il codice deve rispettare:
 
-La pipeline Release è a fasi tipizzate (`Discovery → … → [Approval] → Prepare → Snapshot → Apply → … →
-Commit`): ogni fase consuma il tipo prodotto dalla precedente, così `Apply` richiede un `ApprovedPlan`.
+- Directory di lavoro `<radice>/.gtnh-updater/txn/<TxnId UUID>/` (snapshot, staging, baseline, tmp); identità
+  della radice = path canonico + `instance_id` del marker `instance.json` (U7).
+- Stati: `Created → Preparing → Prepared → Applying → Committed`. `Abort` prima di `Applying` → `Failed`
+  (istanza intatta, nessun rollback); durante `Applying` → `RollingBack`. Un errore nel rollback lascia
+  `RollingBack` (recuperabile). Lo snapshot è la prima sotto-fase di `Applying`.
+- Togliere dati dall'istanza = spostarli nello snapshot. `Delete` solo in stati terminali: Purge dello snapshot
+  precedente dopo `Committed`, Cleanup di `staging/` e `tmp/` propri. Nessun completamento in avanti al recovery.
+- Il journal viene rivalidato a ogni modifica e a ogni lettura: il motore non può scrivere un journal che violi
+  queste regole.
+
+## Test
+
+- TDD: prima il test che fallisce, poi il codice.
+- I test di integrazione stanno in `crates/<crate>/tests/`. Ogni file inizia con
+  `#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`: l'esenzione di `clippy.toml` copre solo
+  `#[test]` e `#[cfg(test)]`, non le funzioni helper.
+- Fixture reali in `crates/gtnh-domain/tests/data/` (es. le 42 versioni della version history ufficiale).
 
 ## Vincoli da non violare
 
-- Ogni difetto R1–R13 dell'originale diventa un test di regressione: non riprodurre quei comportamenti
-  (lock fail-open, "forza anche se l'istanza è in esecuzione", cancella-poi-copia nel rollback, ecc.).
-- Integrità (D4, U1, U2): ZIP senza `.sha256` → installato con avviso visibile e nel log; hash presente ma
-  errato → blocco sempre; errore di rete o 5xx sull'hash → retry, poi blocco. `.sha1` Maven 404 → avviso
-  e conferma esplicita.
-- Estrazione ZIP solo con `enclosed_name()`, symlink rifiutati. Lock con `std::fs::File::try_lock`, fail-closed.
-- Stato in directory di piattaforma (`directories`); modalità portable solo se accanto all'eseguibile c'è
-  un file `portable` (D1).
-- La config legacy dell'originale viene ignorata, si riparte dal setup wizard (D3), che deve far dichiarare
-  le mod custom prima del primo aggiornamento.
-- Canali: `Channel { Release, Daily, Experimental }` + `ReleaseKind { Stable, Beta, Rc }` (D2).
-- Senza TTY e senza i flag CLI espliciti di approvazione, un aggiornamento che richiede conferma viene
-  annullato e lo snapshot conservato (U8).
-- Ogni dipendenza dello stack (ROADMAP §3.2) va confermata quando viene introdotta.
+- Ogni difetto R1–R15 dell'originale diventa un test di regressione: non riprodurre quei comportamenti.
+- Integrità (D4, U1, U2): pack senza `.sha256` → avviso; hash errato → blocco; rete o 5xx sull'hash → retry poi
+  blocco; `.sha1` Maven 404 → conferma esplicita. Senza TTY le conferme arrivano solo da flag CLI (U8).
+- Config legacy della v0.5 ignorata (D3): nessuna importazione di config, profili, cronologia, mod custom,
+  override o patch. Gli artefatti legacy si rilevano senza cancellarli.
+- Le versioni GTNH non sono SemVer: usare `GtnhVersion`, mai il crate `semver`.
+- Ogni nuova dipendenza va introdotta nella milestone che la usa e motivata (ADR 0011).

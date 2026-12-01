@@ -134,8 +134,9 @@ filesystem: invia `Command` al core e riceve un flusso di `ProgressEvent`.
   fatte e si **interrompe l'aggiornamento**. Non esiste "continua senza snapshot" (corregge R1 e R2).
 - **Rollback idempotente**: ripercorre il journal al contrario. Ogni passo controlla lo stato reale prima di
   agire, quindi si può rieseguire all'infinito.
-- **Recupero dopo un crash**: all'avvio, un journal non `Committed` blocca ogni operazione finché l'utente
-  non sceglie *Riprendi rollback* oppure *Ispeziona*.
+- **Recupero dopo un crash**: all'avvio, un journal in `Applying` o `RollingBack` blocca ogni operazione finché
+  l'utente non sceglie *Riprendi rollback* oppure *Ispeziona*. Un journal `Created`, `Preparing` o `Prepared` (istanza
+  intatta) diventa `Failed` senza bloccare (decisione M2-D, design M2 §6).
 - **Commit esplicito**: lo snapshot del commit precedente viene rimosso **solo dopo** il commit di quello
   nuovo (corregge R3). Resta disponibile l'"ultimo snapshot per il rollback", come nell'originale.
 - **Atomicità dichiarata con onestà**: `rename` sullo stesso filesystem è atomico per singola operazione.
@@ -313,8 +314,8 @@ ogni merge.
   recupero dopo un crash all'avvio; fallback cross-filesystem marcato `non_atomic`.
 - **Fault injection**: un `Fs` di test che fallisce alla N-esima operazione. Per **ogni** N si verifica che
   (a) il rollback ripristini l'albero originale **byte per byte**, (b) un nuovo rollback dopo un rollback sia
-  un no-op, (c) un "crash" simulato a ogni passo, seguito da recovery, porti a `RolledBack` o `Committed` e
-  mai a uno stato intermedio. Proptest su alberi di directory casuali.
+  un no-op, (c) un "crash" simulato a ogni passo, seguito da recovery, porti a `Committed`, `RolledBack` o, solo per un crash
+  prima di `Applying`, `Failed`, e mai a uno stato intermedio. Proptest su alberi di directory casuali.
 - **Regressioni**: R1, R2, R3, R4, R5, R6 hanno ciascuno un test dedicato.
 - **Gate**: **tutti** i test di errore parziale e di crash sono verdi su Windows, Linux e macOS. Senza questo non si
   procede (§16).
@@ -421,6 +422,7 @@ decisione nuova: solo allineamento del testo alle decisioni già prese.
 - §3.1: rimosso `semver` dalle dipendenze del domain (le versioni GTNH non rispettano SemVer: dimostrato nel design M2).
 - §7: niente fixture di config v2 (D3); test manuali anche su macOS (D9).
 - M9: la revisione delle regressioni include R15.
+- §3.3 e gate (c) di M4 allineati alla semantica di `Failed` decisa in M2-D (proposta P-R1, approvata con il piano M2).
 - §3.2: il formato della config non dipende da D3.
 - §4: F03 e F04 distinguono funzionalità nuove e importazione legacy (esclusa, D3); F44 senza importazione legacy.
 - §5: stato di U3 e U4 dichiarato sconosciuto; righe D1–D4 marcate come decise; D5 aggiornata con la parte decisa da U8.
