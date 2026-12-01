@@ -36,7 +36,9 @@ flowchart LR
   (`serde(try_from)`). Le modifiche restituiscono valori nuovi. Il tempo (`Timestamp`) e gli UUID
   arrivano dal core.
 - **Core → UI**: `Command` in ingresso, `Event` in uscita. Gli errori arrivano alla UI come
-  `UserFacingError` (categoria, codice stabile, messaggio, suggerimento).
+  `UserFacingError` (categoria, codice stabile, messaggio, suggerimento, flag `retryable` e `recoverable`).
+  `Command`, `Event`, `IdentityCheck` e `ProgressPhase` sono `#[non_exhaustive]`: la UI ha un braccio `_`
+  nei `match`. `FsOp`, `VersionChoice`, `PlanId` e `OpId` non sono marcati (ADR 0002).
 - **Porte**: esiste solo il trait `Fs` (sincrono), per la fault injection del motore transazionale (M4).
   HTTP si testa con `wiremock` contro il client reale; il tempo è un parametro.
 
@@ -60,9 +62,24 @@ La config della v0.5 è ignorata (D3): si riparte dal setup wizard.
 ## Errori
 
 Un enum per area (`FsError`, `HttpError`, `IntegrityError`, `TxnError`, `RecoveryError`, `ConfigError`,
-`PlatformError`) aggregati in `CoreError`. Ogni errore ha un codice `area.dettaglio` stabile e un flag
-`is_retryable` (rete, 5xx, file bloccati su Windows). Gli errori di una transazione finiscono nel journal
-come `TxnErrorRecord` con la catena completa delle cause.
+`PlatformError`), tutti `#[non_exhaustive]`, aggregati in `CoreError`. `DomainError` è esaustivo e confluisce
+in `CoreError::Domain`. Ogni errore ha un codice `area.dettaglio` stabile:
+
+| Area | Codici |
+|---|---|
+| Dominio | `domain.validation`, `domain.unprotected_op`, `domain.reserved_path`, `domain.invalid_plan`, `domain.plan_not_approvable`, `domain.invalid_transition`, `domain.invalid_journal` |
+| Filesystem | `fs.io`, `fs.cross_device`, `fs.sharing_violation`, `fs.disk_full` |
+| Rete | `http.timeout`, `http.status`, `http.connect`, `http.html_instead_of_binary`, `http.body` |
+| Integrità | `integrity.mismatch`, `integrity.hash_unavailable` |
+| Transazione | `txn.journal`, `txn.op`, `txn.locked` |
+| Recovery | `recovery.identity_mismatch`, `recovery.conflict`, `recovery.missing_data` |
+| Config | `config.parse`, `config.schema`, `config.unsupported_schema_version`, `config.io` |
+| Piattaforma | `platform.instance_running`, `platform.insufficient_space`, `platform.lock_held`, `platform.unsupported` |
+
+`UserFacingError` ha due flag: `retryable` (il core riprova da solo) e `recoverable` (l'utente può agire
+per proseguire). Ogni errore `retryable` è anche `recoverable`. Le regole per area sono in ADR 0009.
+Gli errori di una transazione finiscono nel journal come `TxnErrorRecord` con codice, fase, operazione,
+catena completa delle cause e codice del sistema operativo.
 
 ## Comandi
 

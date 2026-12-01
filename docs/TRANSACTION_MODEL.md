@@ -69,15 +69,30 @@ Ogni operazione ha `seq` (consecutivo da 1), `phase`, `op`, `status` (`intent` �
 | `move` | Snapshot, Apply | Snapshot: dall'istanza alla propria `snapshot/`. Apply: dalla propria `staging/` all'istanza |
 | `copy_then_delete` | Snapshot, Apply | Fallback su `EXDEV` (U6), non atomica; il `manifest` degli hash precede la cancellazione della sorgente |
 | `write` | Apply | File nuovo, scritto tramite `tmp/` |
-| `delete` | Purge, Cleanup | Purge: solo lo snapshot precedente, dopo `Committed` e con stato `purge_pending`. Cleanup: solo la propria `staging/` e `tmp/`, in uno stato terminale |
+| `delete` | Purge, Cleanup | Purge: solo lo snapshot precedente, dopo `Committed`. Alla scrittura lo snapshot deve essere `purge_pending`; in lettura sono accettati `purge_pending` e `purged`; `retained` è rifiutato (U5). Cleanup: solo la propria `staging/` e `tmp/`, in uno stato terminale |
 
-**Protezione**: un'operazione di apply su un percorso esistente deve essere coperta da un'operazione di
-snapshot precedente (stesso percorso o un antenato, confronto case-insensitive), e può diventare `done`
-solo dopo che quello snapshot è `done`. Togliere dati dall'istanza significa spostarli nello snapshot.
+**Protezione**: un'operazione di apply su un percorso occupato deve essere coperta da almeno uno snapshot non
+annullato (stesso percorso o un antenato, confronto per segmento e case-insensitive ASCII). Può diventare `done`
+solo se uno snapshot coprente è `done`. Togliere dati dall'istanza significa spostarli nello snapshot.
 
-Il journal viene rivalidato a ogni modifica e a ogni lettura da disco: un file manomesso o incoerente
-(per esempio `failed` con operazioni sull'istanza, sequenze non consecutive, `schema_version` sconosciuta)
-viene rifiutato.
+Ogni modifica verifica le regole della parte che cambia. Ogni lettura da disco esegue la verifica completa
+dell'intero journal: un file manomesso o incoerente (per esempio `failed` con operazioni sull'istanza,
+sequenze non consecutive, `schema_version` sconosciuta) viene rifiutato.
+
+**Contratto su `pre`**: il journal si fida di `pre` e non può osservare il filesystem. Il core deve osservare
+la destinazione prima dell'Intent e al recovery (M3/M4). Un errore di lettura dei metadati non può diventare
+`Absent`.
+
+## Validazione della cronologia e degli errori
+
+- **Cronologia**: parte da `Created`, finisce nello stato attuale e ogni coppia di stati consecutivi
+  corrisponde a un evento della tabella. Gli istanti non decrescono e nessuno precede `created_at`.
+- **Record di errore**: `kind` non è vuoto né composto solo da spazi, anche in deserializzazione. `op_seq`,
+  se presente, esiste in `ops`. `state` compare nella cronologia.
+- **Stato e operazioni**: `Committed` richiede tutte le operazioni sull'istanza `Done`; `RolledBack` richiede
+  tutte `Undone`. `Undone` è definitivo e si ottiene solo in `RollingBack`.
+
+## Avvio e recovery
 
 ## Rollback idempotente
 
