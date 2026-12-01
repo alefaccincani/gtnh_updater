@@ -253,6 +253,17 @@ fn history_entry_records_outcome_and_unverified_flag() {
             artifact: FileName::parse("pack.zip").unwrap(),
         }],
     );
+    assert_eq!(
+        result.txn_id(),
+        TxnId::parse("6f1c2a4e-8b0d-4c3e-9a55-0d2f4e6a7b8c").unwrap()
+    );
+    assert_eq!(result.outcome(), UpdateOutcome::Committed);
+    assert_eq!(
+        result.warnings(),
+        [PlanWarning::UnverifiedPack {
+            artifact: FileName::parse("pack.zip").unwrap(),
+        }]
+    );
     let entry = HistoryEntry::from_result(
         Timestamp::from_unix_millis(5),
         ProfileName::parse("server").unwrap(),

@@ -241,6 +241,35 @@ mod props {
             prop_assert_eq!(x.cmp(&y), y.cmp(&x).reverse());
         }
 
+        /// Transitività: dopo l'ordinamento ogni coppia (i < j) rispetta `s[i] <= s[j]`.
+        /// Un ordine non transitivo produce una sequenza ordinata che viola almeno una coppia.
+        /// Intervalli piccoli per avere molte versioni vicine o uguali.
+        #[test]
+        fn ordering_is_transitive(
+            raw in prop::collection::vec(
+                (0u32..3, 0u32..3, 0u32..3, prop::option::of((prop::bool::ANY, 0u32..3))),
+                3..8,
+            )
+        ) {
+            let mut versions: Vec<GtnhVersion> = raw
+                .iter()
+                .map(|(a, b, c, pre)| {
+                    let s = match pre {
+                        None => format!("{a}.{b}.{c}"),
+                        Some((true, n)) => format!("{a}.{b}.{c}-RC-{n}"),
+                        Some((false, n)) => format!("{a}.{b}.{c}-beta-{n}"),
+                    };
+                    GtnhVersion::parse(&s).unwrap()
+                })
+                .collect();
+            versions.sort();
+            for i in 0..versions.len() {
+                for j in i + 1..versions.len() {
+                    prop_assert!(versions[i] <= versions[j], "{} > {}", versions[i], versions[j]);
+                }
+            }
+        }
+
         #[test]
         fn prerelease_is_below_its_release(a in 0u32..30, b in 0u32..30, c in 0u32..30, n in 0u32..50) {
             let release = GtnhVersion::parse(&format!("{a}.{b}.{c}")).unwrap();
