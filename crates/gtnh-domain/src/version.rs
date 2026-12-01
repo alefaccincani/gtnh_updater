@@ -3,7 +3,7 @@
 //! quindi l'ordinamento è definito qui (design M2 §4.2).
 
 use crate::channel::{Channel, NightlyChannel, ReleaseKind};
-use crate::error::ValidationError;
+use crate::error::{NightlyTagReason, ReleaseLabelReason, ValidationError, VersionReason};
 use std::cmp::Ordering;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -48,10 +48,10 @@ impl GtnhVersion {
             numbers.next(),
             numbers.next(),
         ) else {
-            return Err(invalid("attesi tre numeri separati da punti"));
+            return Err(invalid(VersionReason::NotThreeNumbers));
         };
         let pre = suffix
-            .map(|s| parse_pre_release(s).ok_or_else(|| invalid("suffisso diverso da beta/rc")))
+            .map(|s| parse_pre_release(s).ok_or_else(|| invalid(VersionReason::UnknownSuffix)))
             .transpose()?;
         Ok(Self {
             major,
@@ -163,7 +163,7 @@ impl ReleaseLabel {
         } else {
             Err(ValidationError::ReleaseLabel {
                 input: input.to_owned(),
-                reason: "attesa `Stable` o `Beta`",
+                reason: ReleaseLabelReason::UnknownLabel,
             })
         }
     }
@@ -190,7 +190,7 @@ impl ReleaseEntry {
             ReleaseLabel::Stable if version.is_prerelease() => {
                 return Err(ValidationError::ReleaseLabel {
                     input: version.to_string(),
-                    reason: "etichetta Stable su una versione pre-release",
+                    reason: ReleaseLabelReason::StableOnPrerelease,
                 });
             }
             ReleaseLabel::Stable => ReleaseKind::Stable,
@@ -220,7 +220,7 @@ impl TryFrom<ReleaseEntryRepr> for ReleaseEntry {
         if entry.kind != repr.kind {
             return Err(ValidationError::ReleaseLabel {
                 input: entry.version.to_string(),
-                reason: "tipo incoerente con il suffisso della versione",
+                reason: ReleaseLabelReason::KindMismatch,
             });
         }
         Ok(entry)
@@ -258,12 +258,13 @@ impl NightlyTag {
         };
         let (base, date) = input
             .split_once(NIGHTLY_MARKER)
-            .ok_or_else(|| invalid("manca `-nightly-`"))?;
-        let base = GtnhVersion::parse(base).map_err(|_| invalid("versione base non valida"))?;
+            .ok_or_else(|| invalid(NightlyTagReason::MissingMarker))?;
+        let base =
+            GtnhVersion::parse(base).map_err(|_| invalid(NightlyTagReason::BaseVersionInvalid))?;
         if base.is_prerelease() {
-            return Err(invalid("versione base con suffisso pre-release"));
+            return Err(invalid(NightlyTagReason::BaseHasPrerelease));
         }
-        let date = parse_date(date).ok_or_else(|| invalid("data diversa da YYYY-MM-DD"))?;
+        let date = parse_date(date).ok_or_else(|| invalid(NightlyTagReason::DateFormat))?;
         Ok(Self {
             date,
             base,

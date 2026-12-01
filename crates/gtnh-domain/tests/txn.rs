@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use gtnh_domain::DomainError;
+use gtnh_domain::error::JournalReason;
 use gtnh_domain::hash::Sha256;
 use gtnh_domain::ids::{InstanceId, RelPath, TxnId};
 use gtnh_domain::snapshot::{PreviousSnapshot, SnapshotStatus};
@@ -330,7 +331,13 @@ fn snapshot_and_apply_ops_only_while_applying() {
         existed(),
     );
     assert!(
-        matches!(r, Err(DomainError::InvalidJournal { .. })),
+        matches!(
+            r,
+            Err(DomainError::InvalidJournal {
+                reason: JournalReason::PhaseNotAllowedInState,
+                ..
+            })
+        ),
         "P-D3: lo snapshot è la prima sotto-fase di Applying"
     );
 }
@@ -347,7 +354,10 @@ fn snapshot_ops_move_instance_content_into_own_snapshot_dir() {
     );
     assert!(matches!(
         wrong_dest,
-        Err(DomainError::InvalidJournal { .. })
+        Err(DomainError::InvalidJournal {
+            reason: JournalReason::SnapshotNotInOwnDir,
+            ..
+        })
     ));
     let reserved_src = applying().push_op(
         Phase::Snapshot,
@@ -369,7 +379,13 @@ fn snapshot_ops_move_instance_content_into_own_snapshot_dir() {
         },
         existed(),
     );
-    assert!(matches!(other_txn, Err(DomainError::InvalidJournal { .. })));
+    assert!(matches!(
+        other_txn,
+        Err(DomainError::InvalidJournal {
+            reason: JournalReason::SnapshotNotInOwnDir,
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -418,7 +434,13 @@ fn delete_only_after_terminal_states() {
         },
         PreState::new(Observed::Dir, Observed::Absent),
     );
-    assert!(matches!(early, Err(DomainError::InvalidJournal { .. })));
+    assert!(matches!(
+        early,
+        Err(DomainError::InvalidJournal {
+            reason: JournalReason::PhaseNotAllowedInState,
+            ..
+        })
+    ));
     let early_purge = j.push_op(
         Phase::Purge,
         JournalOpKind::Delete {
@@ -427,7 +449,13 @@ fn delete_only_after_terminal_states() {
         PreState::new(Observed::Dir, Observed::Absent),
     );
     assert!(
-        matches!(early_purge, Err(DomainError::InvalidJournal { .. })),
+        matches!(
+            early_purge,
+            Err(DomainError::InvalidJournal {
+                reason: JournalReason::PhaseNotAllowedInState,
+                ..
+            })
+        ),
         "M2-D: cancellazione definitiva solo dopo il commit"
     );
 }
@@ -466,7 +494,13 @@ fn purge_of_previous_snapshot_after_commit() {
         PreState::new(Observed::Dir, Observed::Absent),
     );
     assert!(
-        matches!(not_prev, Err(DomainError::InvalidJournal { .. })),
+        matches!(
+            not_prev,
+            Err(DomainError::InvalidJournal {
+                reason: JournalReason::PurgeOutsidePreviousSnapshot,
+                ..
+            })
+        ),
         "mai cancellare contenuto dell'istanza"
     );
     let own_snapshot = j.push_op(
@@ -477,7 +511,13 @@ fn purge_of_previous_snapshot_after_commit() {
         PreState::new(Observed::Dir, Observed::Absent),
     );
     assert!(
-        matches!(own_snapshot, Err(DomainError::InvalidJournal { .. })),
+        matches!(
+            own_snapshot,
+            Err(DomainError::InvalidJournal {
+                reason: JournalReason::PurgeOutsidePreviousSnapshot,
+                ..
+            })
+        ),
         "lo snapshot appena creato resta per il rollback"
     );
 }
@@ -536,7 +576,13 @@ fn purge_requires_previous_snapshot_marked_pending() {
         PreState::new(Observed::Dir, Observed::Absent),
     );
     assert!(
-        matches!(r, Err(DomainError::InvalidJournal { .. })),
+        matches!(
+            r,
+            Err(DomainError::InvalidJournal {
+                reason: JournalReason::PhaseNotAllowedInState,
+                ..
+            })
+        ),
         "Retained (U5): niente purge"
     );
 }
@@ -549,7 +595,10 @@ fn journal_cannot_purge_its_own_snapshot() {
     )));
     assert!(matches!(
         own_previous,
-        Err(DomainError::InvalidJournal { .. })
+        Err(DomainError::InvalidJournal {
+            reason: JournalReason::PreviousSnapshotSameTxn,
+            ..
+        })
     ));
 }
 
@@ -584,7 +633,13 @@ fn cleanup_of_staging_and_tmp_allowed_in_any_terminal_state() {
         },
         PreState::new(Observed::Dir, Observed::Absent),
     );
-    assert!(matches!(snapshot, Err(DomainError::InvalidJournal { .. })));
+    assert!(matches!(
+        snapshot,
+        Err(DomainError::InvalidJournal {
+            reason: JournalReason::CleanupOutsideOwnDirs,
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -636,13 +691,19 @@ fn rollback_marks_ops_undone_and_errors_are_append_only() {
     assert!(
         matches!(
             j.clone().mark(snap, OpStatus::Done),
-            Err(DomainError::InvalidJournal { .. })
+            Err(DomainError::InvalidJournal {
+                reason: JournalReason::OpStatusChangeNotAllowed,
+                ..
+            })
         ),
         "Undone è definitivo"
     );
     assert!(matches!(
         j.mark(99, OpStatus::Done),
-        Err(DomainError::InvalidJournal { .. })
+        Err(DomainError::InvalidJournal {
+            reason: JournalReason::OpNotFound,
+            ..
+        })
     ));
 }
 
@@ -670,7 +731,10 @@ fn rollback_done_requires_every_instance_op_undone() {
         .unwrap();
     assert!(matches!(
         j.transition(TxnEvent::RollbackDone, at(5)),
-        Err(DomainError::InvalidJournal { .. })
+        Err(DomainError::InvalidJournal {
+            reason: JournalReason::RollbackWithUnundoneOps,
+            ..
+        })
     ));
 }
 
@@ -679,7 +743,10 @@ fn commit_requires_every_op_done() {
     let (j, _) = snapshot_mods(applying());
     assert!(matches!(
         j.transition(TxnEvent::Commit, at(5)),
-        Err(DomainError::InvalidJournal { .. })
+        Err(DomainError::InvalidJournal {
+            reason: JournalReason::CommitWithPendingOps,
+            ..
+        })
     ));
 }
 
@@ -713,7 +780,10 @@ fn baseline_lives_in_own_txn_dir() {
     assert_eq!(j.baseline(), Some(&own("baseline/config.zip")));
     assert!(matches!(
         journal().with_baseline(rel("config.zip")),
-        Err(DomainError::InvalidJournal { .. })
+        Err(DomainError::InvalidJournal {
+            reason: JournalReason::BaselineNotOwn,
+            ..
+        })
     ));
 }
 
@@ -758,13 +828,25 @@ fn error_record_getters_expose_at_and_os_code() {
 fn record_error_rejects_unknown_op_seq() {
     let (j, _) = snapshot_mods(applying());
     let r = j.record_error(error_record(TxnState::Applying, Some(99)));
-    assert!(matches!(r, Err(DomainError::InvalidJournal { .. })));
+    assert!(matches!(
+        r,
+        Err(DomainError::InvalidJournal {
+            reason: JournalReason::ErrorOnMissingOp,
+            ..
+        })
+    ));
 }
 
 #[test]
 fn record_error_rejects_state_never_reached() {
     let r = journal().record_error(error_record(TxnState::Committed, None));
-    assert!(matches!(r, Err(DomainError::InvalidJournal { .. })));
+    assert!(matches!(
+        r,
+        Err(DomainError::InvalidJournal {
+            reason: JournalReason::ErrorStateNotTraversed,
+            ..
+        })
+    ));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Metadati di una mod come li descrive il manifest DAXXL.
 
-use crate::error::ValidationError;
+use crate::error::{ModMetadataReason, ValidationError};
 use crate::ids::{FileName, ModId};
 use crate::instance::Target;
 
@@ -99,7 +99,7 @@ impl ModMetadata {
     ) -> Result<Self, ValidationError> {
         if version.is_empty() || version.chars().any(char::is_whitespace) {
             return Err(ValidationError::ModMetadata {
-                reason: "versione vuota o con spazi",
+                reason: ModMetadataReason::VersionEmptyOrSpaces,
             });
         }
         let file_name = FileName::parse(&format!("{id}-{version}.jar"))?;

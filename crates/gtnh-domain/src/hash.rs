@@ -1,6 +1,6 @@
 //! Digest crittografici di lunghezza fissa, rappresentati come esadecimale minuscolo.
 
-use crate::error::ValidationError;
+use crate::error::{HashReason, ValidationError};
 
 macro_rules! digest_type {
     ($(#[$doc:meta])* $ty:ident, $len:expr, $algorithm:literal) => {
@@ -19,13 +19,13 @@ macro_rules! digest_type {
                 if input.len() != $len * 2 {
                     return Err(ValidationError::Hash {
                         algorithm: $algorithm,
-                        reason: "lunghezza errata",
+                        reason: HashReason::WrongLength,
                     });
                 }
                 let mut bytes = [0u8; $len];
                 hex::decode_to_slice(input, &mut bytes).map_err(|_| ValidationError::Hash {
                     algorithm: $algorithm,
-                    reason: "carattere non esadecimale",
+                    reason: HashReason::NotHex,
                 })?;
                 Ok(Self(bytes))
             }

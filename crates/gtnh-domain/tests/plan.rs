@@ -2,6 +2,7 @@
 
 use gtnh_domain::DomainError;
 use gtnh_domain::channel::{Channel, NightlyChannel};
+use gtnh_domain::error::{HistoryEntryReason, PlanReason};
 use gtnh_domain::ids::{FileName, ModId, ProfileName, RelPath, TxnId};
 use gtnh_domain::instance::Target;
 use gtnh_domain::plan::{
@@ -98,7 +99,12 @@ fn same_version_requires_force_clean_sync() {
         vec![],
         false,
     );
-    assert!(matches!(same, Err(DomainError::InvalidPlan { .. })));
+    assert!(matches!(
+        same,
+        Err(DomainError::InvalidPlan {
+            reason: PlanReason::AlreadyInstalled
+        })
+    ));
     let forced = UpdatePlan::new(
         Target::Server,
         Some(release("2.9.2")),
@@ -110,7 +116,12 @@ fn same_version_requires_force_clean_sync() {
     );
     assert!(forced.is_ok());
     let empty = plan(vec![], &[], vec![]);
-    assert!(matches!(empty, Err(DomainError::InvalidPlan { .. })));
+    assert!(matches!(
+        empty,
+        Err(DomainError::InvalidPlan {
+            reason: PlanReason::NoOperations
+        })
+    ));
 }
 
 fn unverified_maven() -> PlanWarning {
@@ -450,5 +461,11 @@ fn history_entry_json_roundtrip_keeps_a_valid_entry() {
 fn history_entry_json_rejects_a_channel_that_differs_from_the_target_version() {
     let mut json = serde_json::to_value(history_entry(vec![])).unwrap();
     json["channel"] = serde_json::json!("daily");
-    assert!(serde_json::from_value::<HistoryEntry>(json).is_err());
+    let err =
+        serde_json::from_value::<HistoryEntry>(json).expect_err("canale incoerente deve fallire");
+    assert!(
+        err.to_string()
+            .contains(&HistoryEntryReason::ChannelMismatch.to_string()),
+        "{err}"
+    );
 }

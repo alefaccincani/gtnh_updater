@@ -1,7 +1,7 @@
 //! Errore persistito nel journal (M2-D): append-only, con stato, fase e operazione.
 
 use super::{Phase, TxnState};
-use crate::error::ValidationError;
+use crate::error::{ErrorRecordReason, ValidationError};
 use crate::time::Timestamp;
 
 /// Errore registrato durante una transazione. Le invarianti sul contesto (operazione e stato
@@ -42,7 +42,7 @@ impl TxnErrorRecord {
     ) -> Result<Self, ValidationError> {
         if kind.trim().is_empty() {
             return Err(ValidationError::ErrorRecord {
-                reason: "tipo di errore vuoto",
+                reason: ErrorRecordReason::EmptyKind,
             });
         }
         Ok(Self {

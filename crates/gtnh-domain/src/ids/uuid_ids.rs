@@ -1,14 +1,14 @@
 //! Identificatori UUID (M2-A): istanza permanente e singola transazione.
 //! La generazione (v4) avviene nel core: il dominio non usa fonti di casualità.
 
-use crate::error::ValidationError;
+use crate::error::{UuidReason, ValidationError};
 use uuid::Uuid;
 
 /// Errore per un UUID nil; `input` è la forma con cui il valore è stato fornito.
 fn nil_error(input: &str) -> ValidationError {
     ValidationError::Uuid {
         input: input.to_owned(),
-        reason: "UUID nullo",
+        reason: UuidReason::Nil,
     }
 }
 
@@ -23,7 +23,7 @@ macro_rules! uuid_id {
             pub fn parse(input: &str) -> Result<Self, ValidationError> {
                 let uuid = Uuid::try_parse(input).map_err(|_| ValidationError::Uuid {
                     input: input.to_owned(),
-                    reason: "formato non riconosciuto",
+                    reason: UuidReason::UnrecognizedFormat,
                 })?;
                 Self::from_uuid(uuid).ok_or_else(|| nil_error(input))
             }

@@ -6,6 +6,15 @@ use crate::plan::ConfirmationKind;
 use crate::txn::{TxnEvent, TxnState};
 use thiserror::Error;
 
+mod reason;
+
+pub use reason::{
+    ErrorRecordReason, HashReason, HistoryEntryReason, InstanceReason, JournalReason,
+    ManifestReason, ModIdReason, ModMetadataReason, NightlyTagReason, PlanReason,
+    ProfileNameReason, ProfileReason, ReleaseLabelReason, RootIdentityReason, UuidReason,
+    VersionReason,
+};
+
 /// Motivo per cui una stringa non è un [`crate::ids::RelPath`] valido.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelPathIssue {
@@ -28,42 +37,54 @@ pub enum ValidationError {
     #[error("percorso relativo non valido `{input}`: {issue:?}")]
     RelPath { input: String, issue: RelPathIssue },
     #[error("id di mod non valido `{input}`: {reason}")]
-    ModId { input: String, reason: &'static str },
+    ModId { input: String, reason: ModIdReason },
     #[error("nome file non valido `{input}`: {issue:?}")]
     FileName { input: String, issue: RelPathIssue },
     #[error("nome profilo non valido `{input}`: {reason}")]
-    ProfileName { input: String, reason: &'static str },
+    ProfileName {
+        input: String,
+        reason: ProfileNameReason,
+    },
     #[error("hash {algorithm} non valido: {reason}")]
     Hash {
         algorithm: &'static str,
-        reason: &'static str,
+        reason: HashReason,
     },
     #[error("UUID non valido `{input}`: {reason}")]
-    Uuid { input: String, reason: &'static str },
+    Uuid { input: String, reason: UuidReason },
     #[error("versione GTNH non valida `{input}`: {reason}")]
-    Version { input: String, reason: &'static str },
+    Version {
+        input: String,
+        reason: VersionReason,
+    },
     #[error("etichetta di release non valida `{input}`: {reason}")]
-    ReleaseLabel { input: String, reason: &'static str },
+    ReleaseLabel {
+        input: String,
+        reason: ReleaseLabelReason,
+    },
     #[error("tag nightly non valido `{input}`: {reason}")]
-    NightlyTag { input: String, reason: &'static str },
+    NightlyTag {
+        input: String,
+        reason: NightlyTagReason,
+    },
     #[error("il canale Release non è un canale nightly")]
     NotNightly,
     #[error("istanza non valida: {reason}")]
-    Instance { reason: &'static str },
+    Instance { reason: InstanceReason },
     #[error("profilo non valido: {reason}")]
-    Profile { reason: &'static str },
+    Profile { reason: ProfileReason },
     #[error("valore `side` sconosciuto `{input}`")]
     ModSide { input: String },
     #[error("metadati di mod non validi: {reason}")]
-    ModMetadata { reason: &'static str },
+    ModMetadata { reason: ModMetadataReason },
     #[error("voce di cronologia non valida: {reason}")]
-    HistoryEntry { reason: &'static str },
+    HistoryEntry { reason: HistoryEntryReason },
     #[error("manifest non valido: {reason}")]
-    Manifest { reason: &'static str },
+    Manifest { reason: ManifestReason },
     #[error("record di errore non valido: {reason}")]
-    ErrorRecord { reason: &'static str },
+    ErrorRecord { reason: ErrorRecordReason },
     #[error("identità della radice non valida: {reason}")]
-    RootIdentity { reason: &'static str },
+    RootIdentity { reason: RootIdentityReason },
 }
 
 /// Violazione di una regola che coinvolge più valori del dominio.
@@ -76,14 +97,14 @@ pub enum DomainError {
     #[error("`{path}` è nella directory riservata del tool")]
     ReservedPath { path: RelPath },
     #[error("piano non valido: {reason}")]
-    InvalidPlan { reason: &'static str },
+    InvalidPlan { reason: PlanReason },
     #[error("conferme mancanti: {missing:?}")]
     PlanNotApprovable { missing: Vec<ConfirmationKind> },
     #[error("transizione non ammessa: {from:?} + {event:?}")]
     InvalidTransition { from: TxnState, event: TxnEvent },
     #[error("journal non valido: {reason} (op {seq:?})")]
     InvalidJournal {
-        reason: &'static str,
+        reason: JournalReason,
         seq: Option<u64>,
     },
 }
